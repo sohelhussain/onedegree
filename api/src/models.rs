@@ -108,3 +108,92 @@ pub struct HomeSummaryResponse {
     pub planned_minutes: i32,
     pub completed_minutes: i32,
 }
+
+pub const TODO_COIN_REWARD: i32 = 5;
+pub const TODO_DAILY_PAID_CAP: i64 = 3;
+pub const MAX_TODOS_PER_DAY: i64 = 100;
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct TodoItem {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub title: String,
+    pub target_date: NaiveDate,
+    pub is_completed: bool,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub coin_reward: i32,
+    pub coins_earned: i32,
+    pub is_loop: bool,
+    pub loop_source_id: Option<Uuid>,
+    pub duration_minutes: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TodoResponse {
+    pub id: Uuid,
+    pub title: String,
+    pub target_date: NaiveDate,
+    pub is_completed: bool,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub coin_reward: i32,
+    pub coins_earned: i32,
+    pub is_loop: bool,
+    pub duration_minutes: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<TodoItem> for TodoResponse {
+    fn from(t: TodoItem) -> Self {
+        Self {
+            id: t.id,
+            title: t.title,
+            target_date: t.target_date,
+            is_completed: t.is_completed,
+            completed_at: t.completed_at,
+            coin_reward: t.coin_reward,
+            coins_earned: t.coins_earned,
+            is_loop: t.is_loop,
+            duration_minutes: t.duration_minutes,
+            created_at: t.created_at,
+            updated_at: t.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ListTodosResponse {
+    pub date: NaiveDate,
+    pub paid_today_count: i64,
+    pub daily_coin_cap: i64,
+    pub max_todos_per_day: i64,
+    pub coin_balance: i32,
+    pub todos: Vec<TodoResponse>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CompleteTodoResponse {
+    pub todo: TodoResponse,
+    pub paid_today_count: i64,
+    pub coin_balance: i32,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateTodoRequest {
+    pub title: String,
+    pub target_date: Option<NaiveDate>,
+    pub duration_minutes: Option<i32>,
+    pub is_loop: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateTodoRequest {
+    pub title: Option<String>,
+    pub target_date: Option<NaiveDate>,
+    pub duration_minutes: Option<i32>,
+    pub is_loop: Option<bool>,
+}
