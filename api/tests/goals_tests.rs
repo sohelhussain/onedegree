@@ -52,7 +52,9 @@ async fn setup_test_app() -> (Router, Arc<AppState>) {
         .await
         .expect("Failed to connect to local test database");
 
-    sqlx::migrate!("./migrations")
+    let mut migrator = sqlx::migrate!("./migrations");
+    migrator.set_ignore_missing(true);
+    migrator
         .run(&pool)
         .await
         .expect("Failed to run migrations in test");

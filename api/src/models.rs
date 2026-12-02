@@ -241,3 +241,57 @@ pub struct UpdateActionRequest {
     pub duration_minutes: Option<i32>,
     pub coin_reward: Option<i32>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TickStatus {
+    Done,
+    Missed,
+}
+
+impl TickStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Missed => "missed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpsertTickRequest {
+    pub date: Option<NaiveDate>,
+    pub status: TickStatus,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TickResponse {
+    pub id: Uuid,
+    pub action_id: Uuid,
+    pub log_date: NaiveDate,
+    pub status: String,
+    pub coins_earned: i32,
+    pub coin_balance: i32,
+    pub completed_at: DateTime<Utc>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UndoTickResponse {
+    pub action_id: Uuid,
+    pub log_date: NaiveDate,
+    pub coins_reversed: i32,
+    pub coin_balance: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct CoinLedgerEntry {
+    pub id: Uuid,
+    pub amount: i32,
+    pub ref_type: String,
+    pub ref_id: Uuid,
+    pub description: String,
+    pub created_at: DateTime<Utc>,
+}

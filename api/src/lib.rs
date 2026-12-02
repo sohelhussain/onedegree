@@ -79,6 +79,10 @@ impl Modify for SecurityAddon {
         routes::goals::add_action,
         routes::goals::update_action,
         routes::goals::archive_action,
+        routes::ticks::list_ticks,
+        routes::ticks::upsert_tick,
+        routes::ticks::undo_tick,
+        routes::ticks::list_coin_ledger,
     ),
     components(
         schemas(
@@ -96,6 +100,11 @@ impl Modify for SecurityAddon {
             models::UpdateGoalRequest,
             models::AddActionRequest,
             models::UpdateActionRequest,
+            models::TickStatus,
+            models::UpsertTickRequest,
+            models::TickResponse,
+            models::UndoTickResponse,
+            models::CoinLedgerEntry,
             routes::auth::GoogleAuthRequest,
             routes::auth::RegisterRequest,
             routes::auth::LoginRequest,
@@ -198,6 +207,13 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
         .route("/v1/goals/{id}/actions", post(routes::goals::add_action))
         .route("/v1/actions/{id}", axum::routing::patch(routes::goals::update_action))
         .route("/v1/actions/{id}/archive", post(routes::goals::archive_action))
+        // Ticks & Coin Ledger
+        .route("/v1/ticks", get(routes::ticks::list_ticks))
+        .route(
+            "/v1/actions/{id}/tick",
+            axum::routing::put(routes::ticks::upsert_tick).delete(routes::ticks::undo_tick),
+        )
+        .route("/v1/coins/ledger", get(routes::ticks::list_coin_ledger))
         .merge(SwaggerUi::new("/v1/swagger-ui").url("/v1/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(Extension(app_state))
         .layer(TraceLayer::new_for_http())

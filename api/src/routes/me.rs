@@ -60,11 +60,28 @@ pub async fn update_me(
     auth_user: AuthUser,
     Json(payload): Json<UpdateUserRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    if let Some(ref tz) = payload.timezone {
+        let valid_tz = sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT 1 FROM pg_timezone_names WHERE name = $1) as "exists!""#,
+            tz
+        )
+        .fetch_one(&state.pool)
+        .await?;
+
+        if !valid_tz {
+            return Err(ApiError::BadRequest(format!("Invalid timezone: {tz}")));
+        }
+    }
+
     let user = sqlx::query_as!(
         User,
         r#"
         UPDATE users
         SET 
+            timezone_updated_at = CASE
+                WHEN $1::text IS NOT NULL AND $1::text IS DISTINCT FROM timezone THEN now()
+                ELSE timezone_updated_at
+            END,
             timezone = COALESCE($1, timezone),
             full_name = COALESCE($2, full_name),
             avatar_url = COALESCE($3, avatar_url),
