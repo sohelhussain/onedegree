@@ -83,6 +83,11 @@ impl Modify for SecurityAddon {
         routes::ticks::upsert_tick,
         routes::ticks::undo_tick,
         routes::ticks::list_coin_ledger,
+        routes::todos::list_todos,
+        routes::todos::create_todo,
+        routes::todos::update_todo,
+        routes::todos::complete_todo,
+        routes::todos::delete_todo,
     ),
     components(
         schemas(
@@ -105,6 +110,11 @@ impl Modify for SecurityAddon {
             models::TickResponse,
             models::UndoTickResponse,
             models::CoinLedgerEntry,
+            models::TodoResponse,
+            models::ListTodosResponse,
+            models::CompleteTodoResponse,
+            models::CreateTodoRequest,
+            models::UpdateTodoRequest,
             routes::auth::GoogleAuthRequest,
             routes::auth::RegisterRequest,
             routes::auth::LoginRequest,
@@ -214,6 +224,16 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
             axum::routing::put(routes::ticks::upsert_tick).delete(routes::ticks::undo_tick),
         )
         .route("/v1/coins/ledger", get(routes::ticks::list_coin_ledger))
+        // Todos
+        .route(
+            "/v1/todos",
+            get(routes::todos::list_todos).post(routes::todos::create_todo),
+        )
+        .route(
+            "/v1/todos/{id}",
+            axum::routing::patch(routes::todos::update_todo).delete(routes::todos::delete_todo),
+        )
+        .route("/v1/todos/{id}/complete", post(routes::todos::complete_todo))
         .merge(SwaggerUi::new("/v1/swagger-ui").url("/v1/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(Extension(app_state))
         .layer(TraceLayer::new_for_http())
