@@ -72,6 +72,10 @@ impl Modify for SecurityAddon {
         routes::me::get_me,
         routes::me::update_me,
         routes::home::get_home,
+        routes::ticks::list_ticks,
+        routes::ticks::upsert_tick,
+        routes::ticks::undo_tick,
+        routes::ticks::list_coin_ledger,
     ),
     components(
         schemas(
@@ -81,6 +85,11 @@ impl Modify for SecurityAddon {
             models::AuthResponse,
             models::RefreshResponse,
             models::HomeSummaryResponse,
+            models::TickStatus,
+            models::UpsertTickRequest,
+            models::TickResponse,
+            models::UndoTickResponse,
+            models::CoinLedgerEntry,
             routes::auth::GoogleAuthRequest,
             routes::auth::RegisterRequest,
             routes::auth::LoginRequest,
@@ -173,6 +182,13 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
         )
         // Home summary
         .route("/v1/home", get(routes::home::get_home))
+        // Ticks & Coin Ledger
+        .route("/v1/ticks", get(routes::ticks::list_ticks))
+        .route(
+            "/v1/actions/{id}/tick",
+            axum::routing::put(routes::ticks::upsert_tick).delete(routes::ticks::undo_tick),
+        )
+        .route("/v1/coins/ledger", get(routes::ticks::list_coin_ledger))
         .merge(SwaggerUi::new("/v1/swagger-ui").url("/v1/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(Extension(app_state))
         .layer(TraceLayer::new_for_http())

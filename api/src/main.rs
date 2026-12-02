@@ -49,7 +49,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     info!("Applying pending database migrations...");
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    let mut migrator = sqlx::migrate!("./migrations");
+    if config.app_env != api::config::AppEnv::Production {
+        migrator.set_ignore_missing(true);
+    }
+    migrator.run(&pool).await?;
     info!("Database migrations applied successfully.");
 
     let google_verifier = GoogleVerifier::with_jwks_url(
