@@ -109,6 +109,193 @@ pub struct HomeSummaryResponse {
     pub completed_minutes: i32,
 }
 
+pub const FREE_MAX_ACTIVE_GOALS: i64 = 2;
+pub const FREE_MAX_ACTIVE_ACTIONS_PER_GOAL: i64 = 5;
+pub const MIN_ACTION_MINUTES: i32 = 1;
+pub const MAX_ACTION_MINUTES: i32 = 600;
+pub const MIN_ACTION_COINS: i32 = 1;
+pub const MAX_ACTION_COINS: i32 = 50;
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct Goal {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub title: String,
+    pub description: Option<String>,
+    pub start_date: NaiveDate,
+    pub target_milestone_days: i32,
+    pub color_hex: String,
+    pub is_archived: bool,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct DailyAction {
+    pub id: Uuid,
+    pub goal_id: Uuid,
+    pub user_id: Uuid,
+    pub title: String,
+    pub duration_minutes: i32,
+    pub coin_reward: i32,
+    pub is_archived: bool,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ActionResponse {
+    pub id: Uuid,
+    pub goal_id: Uuid,
+    pub title: String,
+    pub duration_minutes: i32,
+    pub coin_reward: i32,
+    pub is_archived: bool,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<DailyAction> for ActionResponse {
+    fn from(a: DailyAction) -> Self {
+        Self {
+            id: a.id,
+            goal_id: a.goal_id,
+            title: a.title,
+            duration_minutes: a.duration_minutes,
+            coin_reward: a.coin_reward,
+            is_archived: a.is_archived,
+            archived_at: a.archived_at,
+            created_at: a.created_at,
+            updated_at: a.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct GoalProgress {
+    pub total_actions: i32,
+    pub completed_today: i32,
+    pub planned_minutes_today: i32,
+    pub completed_minutes_today: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct GoalWithActionsResponse {
+    pub id: Uuid,
+    pub title: String,
+    pub description: Option<String>,
+    pub start_date: NaiveDate,
+    pub target_milestone_days: i32,
+    pub color_hex: String,
+    pub is_archived: bool,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub actions: Vec<ActionResponse>,
+    pub progress: GoalProgress,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateGoalActionInput {
+    pub title: String,
+    pub duration_minutes: i32,
+    pub coin_reward: Option<i32>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateGoalRequest {
+    pub title: String,
+    pub description: Option<String>,
+    pub target_milestone_days: Option<i32>,
+    pub color_hex: Option<String>,
+    #[serde(default)]
+    pub actions: Vec<CreateGoalActionInput>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateGoalRequest {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub target_milestone_days: Option<i32>,
+    pub color_hex: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddActionRequest {
+    pub title: String,
+    pub duration_minutes: i32,
+    pub coin_reward: Option<i32>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateActionRequest {
+    pub title: Option<String>,
+    pub duration_minutes: Option<i32>,
+    pub coin_reward: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TickStatus {
+    Done,
+    Missed,
+}
+
+impl TickStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Missed => "missed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpsertTickRequest {
+    pub date: Option<NaiveDate>,
+    pub status: TickStatus,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TickResponse {
+    pub id: Uuid,
+    pub action_id: Uuid,
+    pub log_date: NaiveDate,
+    pub status: String,
+    pub coins_earned: i32,
+    pub coin_balance: i32,
+    pub completed_at: DateTime<Utc>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UndoTickResponse {
+    pub action_id: Uuid,
+    pub log_date: NaiveDate,
+    pub coins_reversed: i32,
+    pub coin_balance: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
+pub struct CoinLedgerEntry {
+    pub id: Uuid,
+    pub amount: i32,
+    pub ref_type: String,
+    pub ref_id: Uuid,
+    pub description: String,
+    pub created_at: DateTime<Utc>,
+}
+
 pub const TODO_COIN_REWARD: i32 = 5;
 pub const TODO_DAILY_PAID_CAP: i64 = 3;
 pub const MAX_TODOS_PER_DAY: i64 = 100;

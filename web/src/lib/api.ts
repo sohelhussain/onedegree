@@ -1,4 +1,14 @@
-import { AuthResponse, MessageResponse, RefreshResponse } from "./types";
+import {
+  ActionItem,
+  AddActionPayload,
+  AuthResponse,
+  CreateGoalPayload,
+  GoalWithActions,
+  MessageResponse,
+  RefreshResponse,
+  UpdateActionPayload,
+  UpdateGoalPayload,
+} from "./types";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/v1";
 
@@ -189,5 +199,59 @@ export function resetPasswordApi(payload: {
   return apiClient<MessageResponse>("/auth/reset-password", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export function listGoalsApi(includeArchived = false): Promise<GoalWithActions[]> {
+  const qs = includeArchived ? "?include_archived=true" : "";
+  return apiClient<GoalWithActions[]>(`/goals${qs}`);
+}
+
+export function createGoalApi(payload: CreateGoalPayload): Promise<GoalWithActions> {
+  return apiClient<GoalWithActions>("/goals", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateGoalApi(
+  goalId: string,
+  payload: UpdateGoalPayload
+): Promise<GoalWithActions> {
+  return apiClient<GoalWithActions>(`/goals/${goalId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function archiveGoalApi(goalId: string): Promise<GoalWithActions> {
+  return apiClient<GoalWithActions>(`/goals/${goalId}/archive`, {
+    method: "POST",
+  });
+}
+
+export function addActionApi(
+  goalId: string,
+  payload: AddActionPayload
+): Promise<ActionItem> {
+  return apiClient<ActionItem>(`/goals/${goalId}/actions`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateActionApi(
+  actionId: string,
+  payload: UpdateActionPayload
+): Promise<ActionItem> {
+  return apiClient<ActionItem>(`/actions/${actionId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function archiveActionApi(actionId: string): Promise<ActionItem> {
+  return apiClient<ActionItem>(`/actions/${actionId}/archive`, {
+    method: "POST",
   });
 }
