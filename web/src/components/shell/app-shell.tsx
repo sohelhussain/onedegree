@@ -5,7 +5,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { motion, useReducedMotion } from "motion/react";
-import { CalendarCheck2, Gift, LineChart, LogOut } from "lucide-react";
+import { CalendarCheck2, Gift, LineChart, LogOut, Target } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { getUserInitials, isAllowedAvatarUrl } from "@/lib/auth-utils";
 import { CoinIcon } from "@/components/brand/coin-icon";
@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
   { href: "/today", label: "Today", icon: CalendarCheck2 },
+  { href: "/goals", label: "Goals", icon: Target },
   { href: "/rewards", label: "Rewards", icon: Gift },
   { href: "/progress", label: "Progress", icon: LineChart },
 ] as const;
@@ -51,7 +52,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-dvh w-full bg-[var(--bg-canvas)] flex justify-center">
-      <div className="w-full max-w-[480px] min-h-dvh flex flex-col bg-[var(--bg-canvas)] border-x border-[var(--border-subtle)]/40 relative">
+      <div className="w-full max-w-[480px] md:max-w-3xl lg:max-w-5xl min-h-dvh flex flex-col bg-[var(--bg-canvas)] border-x border-[var(--border-subtle)]/40 relative">
         {/* Top Bar */}
         <header className="sticky top-0 z-20 safe-pt bg-[var(--bg-canvas)]/95 backdrop-blur border-b border-[var(--border-subtle)] px-4">
           <div className="h-16 flex items-center justify-between gap-3">
@@ -154,9 +155,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Bottom Tab Bar */}
         <nav
           aria-label="Primary navigation"
-          className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] z-20 safe-pb bg-[var(--bg-surface)]/95 backdrop-blur border-t border-[var(--border-subtle)]"
+          className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] md:max-w-3xl lg:max-w-5xl z-20 safe-pb bg-[var(--bg-surface)]/95 backdrop-blur border-t border-[var(--border-subtle)]"
         >
-          <div className="grid grid-cols-3 gap-1 px-2 py-1.5">
+          <div className="grid grid-cols-4 gap-1 px-2 py-1.5">
             {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
               const active = pathname === href || pathname?.startsWith(`${href}/`);
               return (

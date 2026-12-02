@@ -148,3 +148,6 @@ build:
 clean:
 	cd api && cargo clean
 	rm -rf web/.next
+
+seed:
+	cd api && cargo run --bin seed
