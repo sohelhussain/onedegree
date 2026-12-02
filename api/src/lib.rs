@@ -72,6 +72,13 @@ impl Modify for SecurityAddon {
         routes::me::get_me,
         routes::me::update_me,
         routes::home::get_home,
+        routes::goals::create_goal,
+        routes::goals::list_goals,
+        routes::goals::update_goal,
+        routes::goals::archive_goal,
+        routes::goals::add_action,
+        routes::goals::update_action,
+        routes::goals::archive_action,
         routes::ticks::list_ticks,
         routes::ticks::upsert_tick,
         routes::ticks::undo_tick,
@@ -85,6 +92,14 @@ impl Modify for SecurityAddon {
             models::AuthResponse,
             models::RefreshResponse,
             models::HomeSummaryResponse,
+            models::GoalProgress,
+            models::ActionResponse,
+            models::GoalWithActionsResponse,
+            models::CreateGoalActionInput,
+            models::CreateGoalRequest,
+            models::UpdateGoalRequest,
+            models::AddActionRequest,
+            models::UpdateActionRequest,
             models::TickStatus,
             models::UpsertTickRequest,
             models::TickResponse,
@@ -182,6 +197,16 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
         )
         // Home summary
         .route("/v1/home", get(routes::home::get_home))
+        // Goals & Actions
+        .route(
+            "/v1/goals",
+            get(routes::goals::list_goals).post(routes::goals::create_goal),
+        )
+        .route("/v1/goals/{id}", axum::routing::patch(routes::goals::update_goal))
+        .route("/v1/goals/{id}/archive", post(routes::goals::archive_goal))
+        .route("/v1/goals/{id}/actions", post(routes::goals::add_action))
+        .route("/v1/actions/{id}", axum::routing::patch(routes::goals::update_action))
+        .route("/v1/actions/{id}/archive", post(routes::goals::archive_action))
         // Ticks & Coin Ledger
         .route("/v1/ticks", get(routes::ticks::list_ticks))
         .route(
