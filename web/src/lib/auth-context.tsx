@@ -30,6 +30,7 @@ interface AuthContextType {
   logout: () => Promise<void>;
   updateTimezone: (timezone: string) => Promise<void>;
   refreshSession: () => Promise<boolean>;
+  updateCoinBalance: (balance: number) => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -210,6 +211,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const updateCoinBalance = useCallback((balance: number) => {
+    setUser((prev) => (prev ? { ...prev, coin_balance: balance } : prev));
+  }, []);
+
   return (
     <AuthContext.Provider
       value={{
@@ -222,6 +227,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         logout,
         updateTimezone,
         refreshSession,
+        updateCoinBalance,
       }}
     >
       {children}

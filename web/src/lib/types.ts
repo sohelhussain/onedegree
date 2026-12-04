@@ -98,3 +98,75 @@ export interface UpdateActionPayload {
   duration_minutes?: number;
   coin_reward?: number;
 }
+
+export type TickStatus = "done" | "missed";
+
+export interface TickItem {
+  id: string;
+  action_id: string;
+  log_date: string;
+  status: TickStatus | string;
+  coins_earned: number;
+  coin_balance: number;
+  completed_at: string;
+  notes: string | null;
+}
+
+export interface UndoTickResponse {
+  action_id: string;
+  log_date: string;
+  coins_reversed: number;
+  coin_balance: number;
+}
+
+export interface CoinLedgerEntry {
+  id: string;
+  amount: number;
+  ref_type: string;
+  ref_id: string;
+  description: string;
+  created_at: string;
+}
+
+export interface TodoItem {
+  id: string;
+  title: string;
+  target_date: string;
+  is_completed: boolean;
+  completed_at: string | null;
+  coin_reward: number;
+  coins_earned: number;
+  is_loop: boolean;
+  duration_minutes: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListTodosResponse {
+  date: string;
+  paid_today_count: number;
+  daily_coin_cap: number;
+  max_todos_per_day: number;
+  coin_balance: number;
+  todos: TodoItem[];
+}
+
+export interface CompleteTodoResponse {
+  todo: TodoItem;
+  paid_today_count: number;
+  coin_balance: number;
+}
+
+export interface CreateTodoPayload {
+  title: string;
+  target_date?: string;
+  duration_minutes?: number;
+  is_loop?: boolean;
+}
+
+export interface UpdateTodoPayload {
+  title?: string;
+  target_date?: string;
+  duration_minutes?: number;
+  is_loop?: boolean;
+}
