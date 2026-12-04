@@ -132,6 +132,7 @@ export interface TodoItem {
   id: string;
   title: string;
   target_date: string;
+  origin_date?: string | null;
   is_completed: boolean;
   completed_at: string | null;
   coin_reward: number;

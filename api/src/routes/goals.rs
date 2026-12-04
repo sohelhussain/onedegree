@@ -31,7 +31,9 @@ pub struct ListGoalsQuery {
 fn validate_title(raw: &str, label: &str) -> Result<String, ApiError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(ApiError::BadRequest(format!("{label} title cannot be empty")));
+        return Err(ApiError::BadRequest(format!(
+            "{label} title cannot be empty"
+        )));
     }
     if trimmed.chars().count() > 255 {
         return Err(ApiError::BadRequest(format!(
@@ -342,7 +344,10 @@ pub async fn list_goals(
 
     let mut actions_by_goal: HashMap<Uuid, Vec<DailyAction>> = HashMap::new();
     for action in actions {
-        actions_by_goal.entry(action.goal_id).or_default().push(action);
+        actions_by_goal
+            .entry(action.goal_id)
+            .or_default()
+            .push(action);
     }
 
     let response: Vec<GoalWithActionsResponse> = goals

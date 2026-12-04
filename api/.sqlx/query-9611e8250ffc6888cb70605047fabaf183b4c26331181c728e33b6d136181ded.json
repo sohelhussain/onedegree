@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE users\n        SET \n            timezone = COALESCE($1, timezone),\n            full_name = COALESCE($2, full_name),\n            avatar_url = COALESCE($3, avatar_url),\n            updated_at = now()\n        WHERE id = $4\n        RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,\n                  email_verified_at, role as \"role: UserRole\", is_premium, premium_until,\n                  created_at, updated_at\n        ",
+  "query": "\n        INSERT INTO users (email, full_name, timezone, role, email_verified_at)\n        VALUES ($1, 'Tick Tester', $2, 'user', now())\n        RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,\n                  email_verified_at, role as \"role: UserRole\", is_premium, premium_until,\n                  created_at, updated_at\n        ",
   "describe": {
     "columns": [
       {
@@ -83,9 +83,7 @@
     "parameters": {
       "Left": [
         "Varchar",
-        "Varchar",
-        "Text",
-        "Uuid"
+        "Varchar"
       ]
     },
     "nullable": [
@@ -104,5 +102,5 @@
       false
     ]
   },
-  "hash": "34be9c6cd83a731b8bc501cf1e6bc04d52929b9f919a9b77b3d1dfa6feb222f8"
+  "hash": "9611e8250ffc6888cb70605047fabaf183b4c26331181c728e33b6d136181ded"
 }

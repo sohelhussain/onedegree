@@ -61,7 +61,16 @@ export default function ProgressPage() {
   }, [updateCoinBalance]);
 
   useEffect(() => {
-    void loadData();
+    let active = true;
+    async function init() {
+      if (active) {
+        await loadData();
+      }
+    }
+    void init();
+    return () => {
+      active = false;
+    };
   }, [loadData]);
 
   const tickMap = useMemo(() => {

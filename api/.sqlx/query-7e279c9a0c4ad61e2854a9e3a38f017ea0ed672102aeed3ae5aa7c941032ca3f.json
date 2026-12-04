@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE todos\n            SET is_loop = $1, updated_at = now()\n            WHERE user_id = $2 AND (id = $3 OR loop_source_id = $3)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7e279c9a0c4ad61e2854a9e3a38f017ea0ed672102aeed3ae5aa7c941032ca3f"
+}

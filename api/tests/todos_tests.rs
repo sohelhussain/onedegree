@@ -10,6 +10,7 @@ use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use tokio::task::JoinSet;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -122,7 +123,9 @@ async fn test_100_todos_daily_limit_and_delete_does_not_reset_coin_cap() {
             .uri("/v1/todos")
             .header(AUTHORIZATION, format!("Bearer {token}"))
             .header(CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "title": format!("Todo {i}") }).to_string()))
+            .body(Body::from(
+                json!({ "title": format!("Todo {i}") }).to_string(),
+            ))
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::CREATED);
@@ -137,7 +140,12 @@ async fn test_100_todos_daily_limit_and_delete_does_not_reset_coin_cap() {
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(json!({ "title": "Todo 101" }).to_string()))
         .unwrap();
-    assert_eq!(app.clone().oneshot(req101).await.unwrap().status(), StatusCode::FORBIDDEN);
+    let res = app.clone().oneshot(req101).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        json_body(res).await["error"]["code"],
+        "TODO_DAILY_LIMIT_REACHED"
+    );
 
     // Complete first 4: first 3 earn 5 coins each (15 total), 4th earns 0
     for (idx, id) in todo_ids.iter().take(4).enumerate() {
@@ -162,7 +170,10 @@ async fn test_100_todos_daily_limit_and_delete_does_not_reset_coin_cap() {
             .header(AUTHORIZATION, format!("Bearer {token}"))
             .body(Body::empty())
             .unwrap();
-        assert_eq!(app.clone().oneshot(del_req).await.unwrap().status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            app.clone().oneshot(del_req).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
     }
 
     let add_after_del = Request::builder()
@@ -224,7 +235,19 @@ async fn test_loop_todo_repeats_even_if_missed_and_stops_when_disabled() {
     let root_id = created["id"].as_str().unwrap().to_string();
     assert_eq!(created["is_loop"], true);
 
-    // Query tomorrow: looped todo appears automatically even though today's wasn't completed
+    // Complete today's looped todo -> tomorrow must STILL get a fresh uncompleted copy
+    let comp_today_loop = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/todos/{root_id}/complete"))
+        .header(AUTHORIZATION, format!("Bearer {token_a}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(comp_today_loop).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    // Query tomorrow: looped todo appears automatically as fresh uncompleted copy even though today's was completed
     let list_tomorrow = Request::builder()
         .method("GET")
         .uri(format!("/v1/todos?date={tomorrow}"))
@@ -237,6 +260,7 @@ async fn test_loop_todo_repeats_even_if_missed_and_stops_when_disabled() {
     let tomorrow_todos = tomorrow_body["todos"].as_array().unwrap();
     assert_eq!(tomorrow_todos.len(), 1);
     assert_eq!(tomorrow_todos[0]["title"], "Meeting with CEO");
+    assert_eq!(tomorrow_todos[0]["is_completed"], false);
     let tomorrow_id = tomorrow_todos[0]["id"].as_str().unwrap().to_string();
 
     // Turn off loop on tomorrow's item -> day_after should have 0 todos
@@ -247,7 +271,10 @@ async fn test_loop_todo_repeats_even_if_missed_and_stops_when_disabled() {
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(json!({ "is_loop": false }).to_string()))
         .unwrap();
-    assert_eq!(app.clone().oneshot(stop_loop).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app.clone().oneshot(stop_loop).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     let list_day_after = Request::builder()
         .method("GET")
@@ -266,7 +293,10 @@ async fn test_loop_todo_repeats_even_if_missed_and_stops_when_disabled() {
         .header(AUTHORIZATION, format!("Bearer {token_b}"))
         .body(Body::empty())
         .unwrap();
-    assert_eq!(app.clone().oneshot(idor_comp).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.clone().oneshot(idor_comp).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
 
     // Extra field rejected
     let extra_req = Request::builder()
@@ -284,4 +314,157 @@ async fn test_loop_todo_repeats_even_if_missed_and_stops_when_disabled() {
     );
 
     cleanup_users(&state.pool, &[user_a.id, user_b.id]).await;
+}
+
+#[tokio::test]
+async fn test_carry_over_oldest_first_coin_cap_and_open_500_cap() {
+    let (app, state) = setup_test_app().await;
+    let (user, token) = create_test_user(&state).await;
+
+    let today = Utc::now().date_naive();
+    let d_minus_3 = today - Duration::days(3);
+    let d_minus_1 = today - Duration::days(1);
+
+    // Create two older open non-loop todos and one today todo
+    for (title, d) in [
+        ("Yesterday", d_minus_1),
+        ("Oldest", d_minus_3),
+        ("Today", today),
+    ] {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/todos")
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "title": title, "target_date": d.to_string() }).to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+    }
+
+    // Also create a completed old todo -> must NOT carry over
+    let old_done_id: Uuid = sqlx::query_scalar!(
+        "INSERT INTO todos (user_id, title, target_date, is_completed, completed_at) VALUES ($1, 'Already Done', $2, TRUE, now()) RETURNING id",
+        user.id,
+        d_minus_3
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    let _ = old_done_id;
+
+    let list_req = Request::builder()
+        .method("GET")
+        .uri(format!("/v1/todos?date={today}"))
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(list_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    let todos = body["todos"].as_array().unwrap();
+    assert_eq!(todos.len(), 3);
+    assert_eq!(todos[0]["title"], "Oldest");
+    assert_eq!(todos[0]["origin_date"], d_minus_3.to_string());
+    assert_eq!(todos[1]["title"], "Yesterday");
+    assert_eq!(todos[1]["origin_date"], d_minus_1.to_string());
+    assert_eq!(todos[2]["title"], "Today");
+    assert!(todos[2]["origin_date"].is_null());
+
+    // Complete carried todo -> earns +5 coins under today's cap
+    let comp_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/v1/todos/{}/complete",
+            todos[0]["id"].as_str().unwrap()
+        ))
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let comp_res = app.clone().oneshot(comp_req).await.unwrap();
+    assert_eq!(comp_res.status(), StatusCode::OK);
+    let comp_body = json_body(comp_res).await;
+    assert_eq!(comp_body["todo"]["coins_earned"], 5);
+    assert!(!comp_body["todo"]["completed_at"].is_null());
+    assert_eq!(comp_body["coin_balance"], 5);
+
+    // Seed up to 500 total open todos across past dates and verify 501st is refused with TODO_OPEN_LIMIT_REACHED
+    // Currently 2 open remain (Yesterday, Today); insert 498 more
+    sqlx::query!(
+        r#"
+        INSERT INTO todos (user_id, title, target_date)
+        SELECT $1, 'Bulk open ' || gs, ($2::date - ((gs / 50) + 10))
+        FROM generate_series(1, 498) AS gs
+        "#,
+        user.id,
+        today
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let cap_req = Request::builder()
+        .method("POST")
+        .uri("/v1/todos")
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "title": "Open 501" }).to_string()))
+        .unwrap();
+    let cap_res = app.clone().oneshot(cap_req).await.unwrap();
+    assert_eq!(cap_res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        json_body(cap_res).await["error"]["code"],
+        "TODO_OPEN_LIMIT_REACHED"
+    );
+
+    cleanup_users(&state.pool, &[user.id]).await;
+}
+
+#[tokio::test]
+async fn test_50_parallel_todo_completes_pay_once() {
+    let (app, state) = setup_test_app().await;
+    let (user, token) = create_test_user(&state).await;
+
+    let create_req = Request::builder()
+        .method("POST")
+        .uri("/v1/todos")
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "title": "Parallel Todo" }).to_string()))
+        .unwrap();
+    let res = app.clone().oneshot(create_req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let todo_id = json_body(res).await["id"].as_str().unwrap().to_string();
+
+    let mut set = JoinSet::new();
+    for _ in 0..50 {
+        let app_clone = app.clone();
+        let token_clone = token.clone();
+        let tid = todo_id.clone();
+        set.spawn(async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri(format!("/v1/todos/{tid}/complete"))
+                .header(AUTHORIZATION, format!("Bearer {token_clone}"))
+                .body(Body::empty())
+                .unwrap();
+            app_clone.oneshot(req).await.unwrap()
+        });
+    }
+
+    while let Some(res) = set.join_next().await {
+        assert_eq!(res.unwrap().status(), StatusCode::OK);
+    }
+
+    let balance = sqlx::query_scalar!("SELECT coin_balance FROM users WHERE id = $1", user.id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(balance, 5);
+
+    cleanup_users(&state.pool, &[user.id]).await;
 }

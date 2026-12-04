@@ -1,54 +1,52 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { motion, useReducedMotion } from "motion/react";
-import { CalendarCheck2, Gift, LineChart, LogOut, Target } from "lucide-react";
+import { CalendarCheck2, LineChart, LogOut, Sparkles, Volume2 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
-import { getUserInitials, isAllowedAvatarUrl } from "@/lib/auth-utils";
+import { getUserInitials } from "@/lib/auth-utils";
+import { isSoundEnabled, setSoundEnabled } from "@/lib/sound-and-timer";
 import { CoinIcon } from "@/components/brand/coin-icon";
 import { LogoMark } from "@/components/brand/logo-mark";
+import { Badge } from "@/components/ui/badge";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
   { href: "/today", label: "Today", icon: CalendarCheck2 },
-  { href: "/goals", label: "Goals", icon: Target },
-  { href: "/rewards", label: "Rewards", icon: Gift },
   { href: "/progress", label: "Progress", icon: LineChart },
+  { href: "/pro", label: "Pro", icon: Sparkles },
 ] as const;
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
   const pathname = usePathname();
   const shouldReduceMotion = useReducedMotion();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [soundOn, setSoundOn] = useState(() => isSoundEnabled());
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [menuOpen]);
-
-  const allowedAvatar = isAllowedAvatarUrl(user?.avatar_url);
   const initials = getUserInitials(user);
   const coinBalance = user?.coin_balance ?? 0;
+  const planLabel =
+    user?.role === "admin"
+      ? "Admin"
+      : user?.has_premium
+        ? "Premium"
+        : "Free";
+
+  function handleSoundToggle(checked: boolean) {
+    setSoundOn(checked);
+    setSoundEnabled(checked);
+  }
 
   return (
     <div className="min-h-dvh w-full bg-[var(--bg-canvas)] flex justify-center">
@@ -70,6 +68,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div className="flex items-center gap-2">
               <div
                 aria-label={`Coin balance: ${coinBalance}`}
+                aria-live="polite"
                 className="min-h-[44px] inline-flex items-center gap-2 px-3 rounded-full bg-[var(--bg-surface)] border border-amber-500/30 shadow-[0_0_16px_rgba(245,185,66,0.12)]"
               >
                 <CoinIcon size={20} />
@@ -85,79 +84,104 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </motion.span>
               </div>
 
-              <div className="relative" ref={menuRef}>
-                <button
-                  type="button"
-                  onClick={() => setMenuOpen((prev) => !prev)}
-                  aria-label="Account menu"
-                  aria-expanded={menuOpen}
-                  aria-haspopup="menu"
-                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-emerald-400/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 transition overflow-hidden"
+              <button
+                type="button"
+                onClick={() => setSheetOpen(true)}
+                aria-label="Account sheet"
+                data-testid="avatar-sheet-trigger"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-emerald-400/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 transition"
+              >
+                <span
+                  className="h-10 w-10 rounded-full bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-primary)] flex items-center justify-center"
+                  data-testid="avatar-initials"
                 >
-                  {allowedAvatar && user?.avatar_url ? (
-                    <Image
-                      src={user.avatar_url}
-                      alt={user.full_name || "Profile avatar"}
-                      width={40}
-                      height={40}
-                      className="h-10 w-10 rounded-full object-cover"
-                    />
-                  ) : (
-                    <span
-                      className="h-10 w-10 rounded-full bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-primary)] flex items-center justify-center"
-                      data-testid="avatar-initials"
-                    >
-                      {initials}
-                    </span>
-                  )}
-                </button>
-
-                {menuOpen && (
-                  <div
-                    role="menu"
-                    className="absolute right-0 mt-2 w-60 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-2xl p-2 z-30"
-                  >
-                    <div className="px-3 py-2 border-b border-[var(--border-subtle)] mb-1">
-                      <p
-                        className="text-sm font-semibold text-[var(--text-primary)] truncate"
-                        data-testid="menu-user-name"
-                      >
-                        {user?.full_name || "1degree Explorer"}
-                      </p>
-                      {user?.email && (
-                        <p className="text-xs text-[var(--text-muted)] truncate">
-                          {user.email}
-                        </p>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        void logout();
-                      }}
-                      className="min-h-[44px] w-full flex items-center gap-2.5 px-3 rounded-xl text-sm font-medium text-red-300 hover:bg-red-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 transition"
-                    >
-                      <LogOut className="h-4 w-4" />
-                      <span>Log out</span>
-                    </button>
-                  </div>
-                )}
-              </div>
+                  {initials}
+                </span>
+              </button>
             </div>
           </div>
         </header>
 
+        {/* Avatar Sheet */}
+        <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+          <SheetContent
+            side="right"
+            data-testid="avatar-sheet"
+            className="bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] text-[var(--text-primary)]"
+          >
+            <SheetHeader>
+              <div className="flex items-center gap-3">
+                <span className="h-12 w-12 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-sm font-bold flex items-center justify-center">
+                  {initials}
+                </span>
+                <div className="min-w-0">
+                  <SheetTitle
+                    className="text-base font-bold text-[var(--text-primary)] truncate"
+                    data-testid="sheet-user-name"
+                  >
+                    {user?.full_name || "1degree Explorer"}
+                  </SheetTitle>
+                  {user?.email && (
+                    <SheetDescription
+                      className="text-xs text-[var(--text-muted)] truncate"
+                      data-testid="sheet-user-email"
+                    >
+                      {user.email}
+                    </SheetDescription>
+                  )}
+                </div>
+              </div>
+            </SheetHeader>
+
+            <div className="px-4 py-2 space-y-5">
+              <div className="flex items-center justify-between rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] px-4 py-3">
+                <span className="text-sm text-[var(--text-muted)]">Plan</span>
+                <Badge variant="secondary" data-testid="sheet-plan-badge">
+                  {planLabel}
+                </Badge>
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] px-4 py-3 min-h-[52px]">
+                <label
+                  htmlFor="sound-toggle"
+                  className="flex items-center gap-2.5 text-sm font-medium text-[var(--text-primary)] cursor-pointer"
+                >
+                  <Volume2 className="h-4 w-4 text-[var(--accent-course)]" />
+                  <span>Sound effects &amp; alarms</span>
+                </label>
+                <Switch
+                  id="sound-toggle"
+                  checked={soundOn}
+                  onCheckedChange={handleSoundToggle}
+                  data-testid="sheet-sound-switch"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSheetOpen(false);
+                  void logout();
+                }}
+                data-testid="sheet-signout-button"
+                className="min-h-[44px] w-full flex items-center justify-center gap-2 px-4 rounded-xl border border-red-500/30 bg-red-500/10 text-sm font-semibold text-red-300 hover:bg-red-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 transition"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>Sign out</span>
+              </button>
+            </div>
+          </SheetContent>
+        </Sheet>
+
         {/* Main Content */}
         <main className="flex-1 px-4 pt-5 pb-28">{children}</main>
 
-        {/* Bottom Tab Bar */}
+        {/* Bottom Tab Bar (3 tabs: Today, Progress, Pro) */}
         <nav
           aria-label="Primary navigation"
           className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] md:max-w-3xl lg:max-w-5xl z-20 safe-pb bg-[var(--bg-surface)]/95 backdrop-blur border-t border-[var(--border-subtle)]"
         >
-          <div className="grid grid-cols-4 gap-1 px-2 py-1.5">
+          <div className="grid grid-cols-3 gap-1 px-2 py-1.5" data-testid="bottom-nav">
             {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
               const active = pathname === href || pathname?.startsWith(`${href}/`);
               return (
