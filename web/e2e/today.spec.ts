@@ -75,37 +75,81 @@ function runLocalSql(sql: string) {
   );
 }
 
-async function installAudioStub(page: Page) {
-  await page.addInitScript(() => {
-    const plays: { src: string; paused: boolean }[] = [];
+interface AudioPlayRecord {
+  instanceId: number;
+  src: string;
+  paused: boolean;
+  muted: boolean;
+  currentTime: number;
+}
+
+interface AudioInstanceRecord {
+  id: number;
+  src: string;
+  preload: string;
+  playCalls: { muted: boolean; currentTime: number }[];
+}
+
+async function installAudioStub(
+  page: Page,
+  options?: { rejectUnmutedAlarm?: boolean }
+) {
+  const rejectUnmutedAlarm = Boolean(options?.rejectUnmutedAlarm);
+  await page.addInitScript((rejectAlarm: boolean) => {
+    const plays: AudioPlayRecord[] = [];
+    const instances: AudioInstanceRecord[] = [];
+    let nextId = 1;
+
     (window as unknown as { __audioPlays: typeof plays }).__audioPlays = plays;
+    (
+      window as unknown as { __audioInstances: typeof instances }
+    ).__audioInstances = instances;
 
     class MockAudio {
       src: string;
       loop = false;
+      muted = false;
+      preload = "";
       currentTime = 0;
-      private rec: { src: string; paused: boolean };
+      private inst: AudioInstanceRecord;
 
       constructor(src: string) {
         this.src = src;
-        this.rec = { src, paused: false };
+        this.inst = { id: nextId++, src, preload: "", playCalls: [] };
+        instances.push(this.inst);
+      }
+
+      load() {
+        this.inst.preload = this.preload;
       }
 
       addEventListener() {}
 
       play() {
-        this.rec.paused = false;
-        plays.push(this.rec);
+        this.inst.preload = this.preload;
+        const call = { muted: this.muted, currentTime: this.currentTime };
+        this.inst.playCalls.push(call);
+        plays.push({
+          instanceId: this.inst.id,
+          src: this.src,
+          paused: false,
+          muted: this.muted,
+          currentTime: this.currentTime,
+        });
+        if (rejectAlarm && this.src.includes("alarm") && !this.muted) {
+          return Promise.reject(new DOMException("NotAllowedError", "NotAllowedError"));
+        }
         return Promise.resolve();
       }
 
       pause() {
-        this.rec.paused = true;
+        const last = plays.findLast((p) => p.instanceId === this.inst.id);
+        if (last) last.paused = true;
       }
     }
 
     (window as unknown as { Audio: typeof MockAudio }).Audio = MockAudio;
-  });
+  }, rejectUnmutedAlarm);
 }
 
 async function signUpAndLandOnToday(page: Page, email: string, password: string) {
@@ -287,14 +331,21 @@ test.describe("Today screen v2 e2e", () => {
     ).toHaveCount(0);
     await expect(page.getByTestId("topbar-coin-balance")).toHaveText("20");
 
-    // Verify tear audio stub recorded plays before page reload clears window.__audioPlays
-    const tearPlays = await page.evaluate(() => {
-      const plays = (
-        window as unknown as { __audioPlays?: { src: string }[] }
-      ).__audioPlays;
-      return (plays ?? []).filter((p) => p.src.includes("tear")).length;
+    // Verify tear audio stub recorded unmuted plays on single shared element before reload
+    const tearAudioState = await page.evaluate(() => {
+      const plays =
+        (window as unknown as { __audioPlays?: { src: string; muted: boolean }[] })
+          .__audioPlays ?? [];
+      const instances =
+        (window as unknown as { __audioInstances?: { src: string }[] })
+          .__audioInstances ?? [];
+      return {
+        unmutedTearPlays: plays.filter((p) => p.src.includes("tear") && !p.muted).length,
+        tearInstanceCount: instances.filter((i) => i.src.includes("tear")).length,
+      };
     });
-    expect(tearPlays).toBeGreaterThanOrEqual(2);
+    expect(tearAudioState.tearInstanceCount).toBe(1);
+    expect(tearAudioState.unmutedTearPlays).toBeGreaterThanOrEqual(2);
 
     // 9. Add looped todo and verify it appears on Tomorrow tab
     await page.getByTestId("open-add-todo-button").click();
@@ -353,10 +404,22 @@ test.describe("Today screen v2 e2e", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("avatar-sheet")).toHaveCount(0);
 
-    // 12. Countdown with page.clock: start, reload keeps remaining time, expiry plays alarm once
+    // 12. Countdown with page.clock: stored keyed by user without title, reload keeps remaining time,
+    // expiry reuses single shared alarm element without constructing a new one
     await page.clock.install();
     await page.getByRole("button", { name: /Start countdown/i }).first().click();
     await expect(page.getByText("20 min left")).toBeVisible();
+
+    const storedState = await page.evaluate(() => {
+      const keys = Object.keys(window.localStorage).filter((k) =>
+        k.startsWith("onedegree_active_countdown:")
+      );
+      const val = keys.length === 1 ? JSON.parse(window.localStorage.getItem(keys[0]) ?? "{}") : null;
+      return { keys, valKeys: val ? Object.keys(val).sort() : [] };
+    });
+    expect(storedState.keys).toHaveLength(1);
+    expect(storedState.valKeys).toEqual(["actionId", "durationMinutes", "endTimeMs"]);
+
     await page.reload({ waitUntil: "networkidle" });
     await expect(page.getByText(/min left/)).toBeVisible();
     await page.clock.fastForward("21:00");
@@ -364,46 +427,101 @@ test.describe("Today screen v2 e2e", () => {
       page.locator('[data-testid^="countdown-btn-"]').first()
     ).toHaveText(/Time is up/);
     await expect(page.getByText("Time is up: Pointer habit")).toBeVisible();
-    const alarmPlays = await page.evaluate(() => {
-      const plays = (
-        window as unknown as { __audioPlays?: { src: string }[] }
-      ).__audioPlays;
-      return (plays ?? []).filter((p) => p.src.includes("alarm")).length;
+
+    const alarmAudioCheck = await page.evaluate(() => {
+      const instances =
+        (
+          window as unknown as {
+            __audioInstances?: {
+              id: number;
+              src: string;
+              preload: string;
+              playCalls: { muted: boolean; currentTime: number }[];
+            }[];
+          }
+        ).__audioInstances ?? [];
+      const alarmInstances = instances.filter((i) => i.src.includes("alarm"));
+      const plays =
+        (
+          window as unknown as {
+            __audioPlays?: { instanceId: number; src: string; muted: boolean }[];
+          }
+        ).__audioPlays ?? [];
+      const unmutedAlarmPlays = plays.filter(
+        (p) => p.src.includes("alarm") && !p.muted
+      );
+      return {
+        alarmInstanceCount: alarmInstances.length,
+        preload: alarmInstances[0]?.preload ?? "",
+        sharedId: alarmInstances[0]?.id ?? -1,
+        unmutedAlarmPlayInstanceIds: unmutedAlarmPlays.map((p) => p.instanceId),
+      };
     });
-    expect(alarmPlays).toBe(1);
+    expect(alarmAudioCheck.alarmInstanceCount).toBe(1);
+    expect(alarmAudioCheck.preload).toBe("auto");
+    expect(alarmAudioCheck.unmutedAlarmPlayInstanceIds).toEqual([
+      alarmAudioCheck.sharedId,
+    ]);
+
+    // 13. Logout clears countdown and alarmed keys from localStorage
+    await page.getByTestId("avatar-sheet-trigger").click();
+    await page.getByTestId("sheet-signout-button").click();
+    await page.waitForURL(/\/login/);
+    const leftoverCountdownKeys = await page.evaluate(() =>
+      Object.keys(window.localStorage).filter(
+        (k) =>
+          k.startsWith("onedegree_active_countdown") ||
+          k.startsWith("onedegree_alarmed_end_ms")
+      )
+    );
+    expect(leftoverCountdownKeys).toEqual([]);
 
     expect(googlePhotoRequests).toEqual([]);
     expect(dialogAlerts).toEqual([]);
     expect(consoleErrors).toEqual([]);
   });
 
-  test("reduced motion path completes tear instantly and deletes action cleanly", async ({
+  test("rejected alarm play() shows Time is up banner, and reduced motion tears instantly", async ({
     page,
   }) => {
     const email = makeSyntheticEmail();
     const password = `QaPass!${crypto.randomBytes(6).toString("hex")}9`;
     createdEmails.push(email);
 
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await installAudioStub(page);
+    await installAudioStub(page, { rejectUnmutedAlarm: true });
     await signUpAndLandOnToday(page, email, password);
 
-    // Create goal with 2 actions for reduced-motion tear + action delete check
     await page.getByTestId("add-goal-chip-button").click();
-    await page.getByTestId("goal-sheet-title-input").fill("Reduced Goal");
-    await page.getByTestId("goal-sheet-action-title-0").fill("Instant habit");
+    await page.getByTestId("goal-sheet-title-input").fill("Blocked Audio Goal");
+    await page.getByTestId("goal-sheet-action-title-0").fill("Pre-flight check");
+    await page.getByTestId("goal-sheet-action-minutes-0").fill("10");
     await page.getByRole("button", { name: "Add action" }).click();
     await page.getByTestId("goal-sheet-action-title-1").fill("Removable habit");
     await page.getByTestId("goal-sheet-submit").click();
-    await expect(page.getByTestId("goal-sheet")).toHaveCount(0);
-    await expect(page.getByText("Instant habit")).toBeVisible();
+    await expect(page.getByText("Pre-flight check")).toBeVisible();
 
-    const stub = page.getByRole("button", { name: /^Instant habit:/ });
+    await page.clock.install();
+    await page.getByRole("button", { name: /Start countdown/i }).first().click();
+    await expect(page.getByText("10 min left")).toBeVisible();
+
+    await page.clock.fastForward("11:00");
+    await expect(page.getByTestId("time-up-banner")).toBeVisible();
+    await expect(page.getByTestId("time-up-banner")).toContainText(
+      "Time is up: Pre-flight check"
+    );
+    await expect(
+      page.locator('[data-sonner-toast]').getByRole("button", { name: "Enable sound" })
+    ).toBeVisible();
+
+    // Verify reduced motion path completes tear instantly and deletes action cleanly
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const stub = page.getByRole("button", { name: /^Pre-flight check:/ });
     await stub.press("Space");
-    await expect(page.getByText("Instant habit")).toHaveCount(0);
-    await expect(page.getByTestId("topbar-coin-balance")).toHaveText("10");
+    await expect(
+      page.locator('[data-testid^="habit-row-"]', { hasText: "Pre-flight check" })
+    ).toHaveCount(0);
+    await expect(page.getByTestId("topbar-coin-balance")).toHaveText("5");
 
-    // Delete (archive) second action via AlertDialog
     await page.getByRole("button", { name: /^Delete Removable habit$/ }).click();
     await page.getByTestId("delete-confirm-submit").click();
     await expect(page.getByText("Removable habit")).toHaveCount(0);

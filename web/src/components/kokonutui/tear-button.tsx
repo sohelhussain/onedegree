@@ -465,18 +465,9 @@ export default function TearButton({
     if (phase !== "torn" || !resetAfter) {
       return;
     }
-    const id = window.setTimeout(() => {
-      const s = sim.current;
-      s.angle = 0;
-      s.speed = 0;
-      s.target = 0;
-      s.hole = 0;
-      s.flying = false;
-      setGeneration((g) => g + 1);
-      setPhase("idle");
-    }, resetAfter);
+    const id = window.setTimeout(resetToIdle, resetAfter);
     return () => window.clearTimeout(id);
-  }, [phase, resetAfter]);
+  }, [phase, resetAfter, resetToIdle]);
 
   // The torn stub unmounts, which would drop focus on <body>. Hold it on the
   // ticket meanwhile and hand it to the fresh stub when one is printed.

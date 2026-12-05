@@ -43,12 +43,14 @@ import type {
 } from "@/lib/types";
 import {
   hasAlarmedForEnd,
+  initSharedAudio,
   loadCountdown,
   markAlarmedForEnd,
   playAlarmSound,
   playTearSound,
   saveCountdown,
   stopAlarmSound,
+  unlockSharedAudio,
   type StoredCountdown,
 } from "@/lib/sound-and-timer";
 import { MarkerText, Mark } from "@/components/kokonutui/marker-text";
@@ -139,11 +141,60 @@ export default function TodayPage() {
   const [newTodoLoop, setNewTodoLoop] = useState(false);
 
   // Countdown state
-  const [countdown, setCountdown] = useState<StoredCountdown | null>(() => loadCountdown());
+  const userId = user?.id ?? null;
+  const loadedUserIdRef = useRef<string | null>(userId);
+  const [countdownState, setCountdown] = useState<StoredCountdown | null>(() =>
+    loadCountdown(user?.id)
+  );
+  const countdown = userId ? countdownState : null;
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [switchCountdownCandidate, setSwitchCountdownCandidate] =
     useState<ActionItem | null>(null);
+  const [soundBlockedAlarm, setSoundBlockedAlarm] = useState<{
+    actionId: string;
+    title: string;
+  } | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
+  const goalsRef = useRef<GoalWithActions[]>(goals);
+  const countdownRef = useRef<StoredCountdown | null>(countdown);
+
+  useEffect(() => {
+    goalsRef.current = goals;
+  }, [goals]);
+
+  useEffect(() => {
+    countdownRef.current = countdown;
+  }, [countdown]);
+
+  useEffect(() => {
+    initSharedAudio();
+  }, []);
+
+  useEffect(() => {
+    if (!userId || loadedUserIdRef.current === userId) return;
+    loadedUserIdRef.current = userId;
+    const id = window.setTimeout(() => {
+      setCountdown(loadCountdown(userId));
+    }, 0);
+    return () => window.clearTimeout(id);
+  }, [userId]);
+
+  const getActionTitle = useCallback((actionId: string): string => {
+    for (const g of goalsRef.current) {
+      const found = g.actions.find((a) => a.id === actionId);
+      if (found) return found.title;
+    }
+    return "Habit";
+  }, []);
+
+  const countdownActionTitle = useMemo(() => {
+    if (!countdown) return "";
+    for (const g of goals) {
+      const found = g.actions.find((a) => a.id === countdown.actionId);
+      if (found) return found.title;
+    }
+    return "Habit";
+  }, [countdown, goals]);
 
   // Wake Lock management while a countdown is running
   const releaseWakeLock = useCallback(() => {
@@ -164,19 +215,48 @@ export default function TodayPage() {
     }
   }, []);
 
-  const triggerAlarmOnce = useCallback((item: StoredCountdown) => {
-    if (hasAlarmedForEnd(item.endTimeMs)) return;
-    markAlarmedForEnd(item.endTimeMs);
-    playAlarmSound();
-    toast.info(`Time is up: ${item.actionTitle}`, {
-      duration: 30_000,
-      action: {
-        label: "Stop alarm",
-        onClick: () => stopAlarmSound(),
-      },
-      onDismiss: () => stopAlarmSound(),
-    });
+  const handleEnableSoundAndReplay = useCallback(async () => {
+    const unlocked = await unlockSharedAudio(true);
+    if (unlocked) {
+      setSoundBlockedAlarm(null);
+      await playAlarmSound();
+    } else {
+      toast.error("Sound is still blocked by your browser.");
+    }
   }, []);
+
+  const triggerAlarmOnce = useCallback(
+    (item: StoredCountdown) => {
+      if (!userId || hasAlarmedForEnd(userId, item.endTimeMs)) return;
+      markAlarmedForEnd(userId, item.endTimeMs);
+      const title = getActionTitle(item.actionId);
+      void playAlarmSound().then((played) => {
+        if (!played) {
+          setSoundBlockedAlarm({ actionId: item.actionId, title });
+          toast.warning(`Time is up: ${title}`, {
+            duration: 30_000,
+            action: {
+              label: "Enable sound",
+              onClick: () => {
+                void handleEnableSoundAndReplay();
+              },
+            },
+            onDismiss: () => stopAlarmSound(),
+          });
+          return;
+        }
+        toast.info(`Time is up: ${title}`, {
+          duration: 30_000,
+          action: {
+            label: "Stop alarm",
+            onClick: () => stopAlarmSound(),
+          },
+          onDismiss: () => stopAlarmSound(),
+        });
+      });
+    },
+    [getActionTitle, handleEnableSoundAndReplay, userId]
+  );
 
   useEffect(() => {
     if (!countdown) {
@@ -210,7 +290,8 @@ export default function TodayPage() {
   useEffect(() => {
     const onVisibility = () => {
       if (document.visibilityState !== "visible") return;
-      const saved = loadCountdown();
+      const saved =
+        countdownRef.current ?? (userId ? loadCountdown(userId) : null);
       if (!saved) return;
       const current = Date.now();
       setNowMs(current);
@@ -222,7 +303,7 @@ export default function TodayPage() {
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [releaseWakeLock, triggerAlarmOnce]);
+  }, [releaseWakeLock, triggerAlarmOnce, userId]);
 
   useEffect(() => {
     let active = true;
@@ -352,7 +433,8 @@ export default function TodayPage() {
 
       if (countdown?.actionId === action.id) {
         stopAlarmSound();
-        saveCountdown(null);
+        setSoundBlockedAlarm(null);
+        saveCountdown(userId, null);
         setCountdown(null);
       }
 
@@ -384,32 +466,29 @@ export default function TodayPage() {
 
   function startCountdownNow(action: ActionItem) {
     stopAlarmSound();
+    setSoundBlockedAlarm(null);
+    void unlockSharedAudio();
+    const now = Date.now();
     const next: StoredCountdown = {
       actionId: action.id,
-      actionTitle: action.title,
-      endTimeMs: Date.now() + action.duration_minutes * 60_000,
+      endTimeMs: now + action.duration_minutes * 60_000,
       durationMinutes: action.duration_minutes,
     };
-    saveCountdown(next);
+    saveCountdown(userId, next, now);
     setCountdown(next);
-    setNowMs(Date.now());
+    setNowMs(now);
   }
 
   function handleCountdownButtonClick(action: ActionItem) {
     if (countdown && countdown.actionId === action.id) {
-      const leftMs = countdown.endTimeMs - nowMs;
-      if (leftMs <= 0) {
-        // Time is up: tapping stops alarm and clears timer
-        stopAlarmSound();
-        saveCountdown(null);
-        setCountdown(null);
-      } else {
-        stopAlarmSound();
-        saveCountdown(null);
-        setCountdown(null);
-      }
+      stopAlarmSound();
+      setSoundBlockedAlarm(null);
+      saveCountdown(userId, null);
+      setCountdown(null);
       return;
     }
+
+    void unlockSharedAudio();
 
     if (countdown && countdown.actionId !== action.id && countdown.endTimeMs > nowMs) {
       setSwitchCountdownCandidate(action);
@@ -564,6 +643,44 @@ export default function TodayPage() {
 
   return (
     <div className="space-y-6">
+      {soundBlockedAlarm && (
+        <div
+          role="alert"
+          data-testid="time-up-banner"
+          className="rounded-2xl border border-amber-400/50 bg-amber-500/15 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="space-y-0.5">
+            <p className="text-sm font-semibold text-amber-100">
+              Time is up: {soundBlockedAlarm.title}
+            </p>
+            <p className="text-xs text-amber-200/80">
+              Sound was blocked by your browser. Tap Enable sound to allow alarms.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleEnableSoundAndReplay()}
+              data-testid="time-up-enable-sound"
+              className="min-h-[38px] px-3 rounded-xl bg-amber-400 text-slate-950 text-xs font-semibold hover:bg-amber-300 transition"
+            >
+              Enable sound
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                stopAlarmSound();
+                setSoundBlockedAlarm(null);
+              }}
+              data-testid="time-up-dismiss"
+              className="min-h-[38px] px-3 rounded-xl border border-amber-400/40 text-xs font-semibold text-amber-100 hover:bg-amber-500/20 transition"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* You gave X% Bar */}
       <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-3 relative">
         <div className="flex items-center justify-between gap-3">
@@ -1251,7 +1368,7 @@ export default function TodayPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>Replace running countdown?</AlertDialogTitle>
             <AlertDialogDescription>
-              A countdown for &ldquo;{countdown?.actionTitle}&rdquo; is already running. Stop it and start &ldquo;
+              A countdown for &ldquo;{countdownActionTitle}&rdquo; is already running. Stop it and start &ldquo;
               {switchCountdownCandidate?.title}&rdquo;?
             </AlertDialogDescription>
           </AlertDialogHeader>

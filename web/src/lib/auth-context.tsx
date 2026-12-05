@@ -19,6 +19,7 @@ import {
   ApiError,
 } from "./api";
 import { toast } from "sonner";
+import { clearCountdownStorage } from "./sound-and-timer";
 
 interface AuthContextType {
   user: User | null;
@@ -190,6 +191,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // continue clearing local session even if endpoint errors
     } finally {
+      clearCountdownStorage();
       clearSessionState();
       toast.info("Logged out");
       router.replace("/login");

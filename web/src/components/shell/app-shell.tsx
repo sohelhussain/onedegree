@@ -1,13 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { motion, useReducedMotion } from "motion/react";
 import { CalendarCheck2, LineChart, LogOut, Sparkles, Volume2 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { getUserInitials } from "@/lib/auth-utils";
-import { isSoundEnabled, setSoundEnabled } from "@/lib/sound-and-timer";
+import {
+  initSharedAudio,
+  isSoundEnabled,
+  setSoundEnabled,
+  unlockSharedAudio,
+} from "@/lib/sound-and-timer";
 import { CoinIcon } from "@/components/brand/coin-icon";
 import { LogoMark } from "@/components/brand/logo-mark";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +38,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const shouldReduceMotion = useReducedMotion();
   const [sheetOpen, setSheetOpen] = useState(false);
   const [soundOn, setSoundOn] = useState(() => isSoundEnabled());
+
+  useEffect(() => {
+    initSharedAudio();
+    const onFirstPointerDown = () => {
+      void unlockSharedAudio();
+    };
+    window.addEventListener("pointerdown", onFirstPointerDown, {
+      capture: true,
+      once: true,
+    });
+    return () => {
+      window.removeEventListener("pointerdown", onFirstPointerDown, {
+        capture: true,
+      });
+    };
+  }, []);
 
   const initials = getUserInitials(user);
   const coinBalance = user?.coin_balance ?? 0;
