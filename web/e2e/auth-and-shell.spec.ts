@@ -1132,4 +1132,74 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
 
     await context.close();
   });
+
+  test("Google sign-in network failure shows friendly error without unhandledrejection", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await attachHostGuard(context);
+    await context.route("https://accounts.google.com/gsi/client**", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/javascript",
+        body: `
+          window.google = {
+            accounts: {
+              id: {
+                initialize: function(cfg) { window.__gsiCb = cfg.callback; },
+                renderButton: function(parent) {
+                  var btn = document.createElement("button");
+                  btn.type = "button";
+                  btn.setAttribute("data-testid", "stub-gsi-click");
+                  btn.textContent = "Continue with Google";
+                  btn.style.width = "310px";
+                  btn.style.height = "40px";
+                  btn.addEventListener("click", function() {
+                    if (window.__gsiCb) window.__gsiCb({ credential: "mock-id-token" });
+                  });
+                  parent.innerHTML = "";
+                  parent.appendChild(btn);
+                },
+                prompt: function() {}
+              }
+            }
+          };
+        `,
+      });
+    });
+    await context.route("**/v1/auth/refresh", async (route) => {
+      await route.fulfill({ status: 401, contentType: "application/json", body: "{}" });
+    });
+    await context.route("**/v1/auth/google", async (route) => {
+      await route.abort("connectionrefused");
+    });
+
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    const unhandledRejections: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    await page.addInitScript(() => {
+      window.addEventListener("unhandledrejection", (event) => {
+        const list =
+          (window as unknown as { __unhandled?: string[] }).__unhandled ?? [];
+        list.push(String(event.reason));
+        (window as unknown as { __unhandled?: string[] }).__unhandled = list;
+      });
+    });
+
+    await page.goto("/login", { waitUntil: "domcontentloaded" });
+    await page.getByTestId("stub-gsi-click").click();
+
+    await expect(
+      page.getByText("Unable to reach authentication server. Please check your connection.")
+    ).toBeVisible();
+    const browserUnhandled = await page.evaluate(
+      () => (window as unknown as { __unhandled?: string[] }).__unhandled ?? []
+    );
+    unhandledRejections.push(...browserUnhandled);
+
+    expect(pageErrors).toEqual([]);
+    expect(unhandledRejections).toEqual([]);
+    await context.close();
+  });
 });
