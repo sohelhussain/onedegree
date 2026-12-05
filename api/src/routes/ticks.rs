@@ -120,7 +120,9 @@ pub async fn list_ticks(
     let from_date = query.from.unwrap_or_else(|| to_date - Duration::days(6));
 
     if from_date > to_date {
-        return Err(ApiError::BadRequest("'from' date cannot be after 'to' date".into()));
+        return Err(ApiError::BadRequest(
+            "'from' date cannot be after 'to' date".into(),
+        ));
     }
     if (to_date - from_date).num_days() > MAX_LIST_RANGE_DAYS {
         return Err(ApiError::BadRequest(format!(
@@ -216,7 +218,9 @@ pub async fn upsert_tick(
     .ok_or_else(|| ApiError::NotFound("Action not found".into()))?;
 
     if action.is_archived {
-        return Err(ApiError::BadRequest("Cannot tick an archived action".into()));
+        return Err(ApiError::BadRequest(
+            "Cannot tick an archived action".into(),
+        ));
     }
 
     let target_date = payload.date.unwrap_or(guard.local_today);
@@ -240,13 +244,13 @@ pub async fn upsert_tick(
 
     let (log_id, final_status, final_coins, final_completed_at, final_notes) = match existing {
         None => {
-            let potential_coins =
-                if payload.status == TickStatus::Done && can_earn_today_coins(&guard, target_date)
-                {
-                    action.coin_reward.clamp(1, 50)
-                } else {
-                    0
-                };
+            let potential_coins = if payload.status == TickStatus::Done
+                && can_earn_today_coins(&guard, target_date)
+            {
+                action.coin_reward.clamp(1, 50)
+            } else {
+                0
+            };
 
             let inserted = sqlx::query!(
                 r#"

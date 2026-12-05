@@ -109,7 +109,7 @@ pub struct HomeSummaryResponse {
     pub completed_minutes: i32,
 }
 
-pub const FREE_MAX_ACTIVE_GOALS: i64 = 2;
+pub const FREE_MAX_ACTIVE_GOALS: i64 = 3;
 pub const FREE_MAX_ACTIVE_ACTIONS_PER_GOAL: i64 = 5;
 pub const MIN_ACTION_MINUTES: i32 = 1;
 pub const MAX_ACTION_MINUTES: i32 = 600;
@@ -299,6 +299,7 @@ pub struct CoinLedgerEntry {
 pub const TODO_COIN_REWARD: i32 = 5;
 pub const TODO_DAILY_PAID_CAP: i64 = 3;
 pub const MAX_TODOS_PER_DAY: i64 = 100;
+pub const MAX_OPEN_TODOS: i64 = 500;
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
 pub struct TodoItem {
@@ -322,6 +323,7 @@ pub struct TodoResponse {
     pub id: Uuid,
     pub title: String,
     pub target_date: NaiveDate,
+    pub origin_date: Option<NaiveDate>,
     pub is_completed: bool,
     pub completed_at: Option<DateTime<Utc>>,
     pub coin_reward: i32,
@@ -332,12 +334,18 @@ pub struct TodoResponse {
     pub updated_at: DateTime<Utc>,
 }
 
-impl From<TodoItem> for TodoResponse {
-    fn from(t: TodoItem) -> Self {
+impl TodoResponse {
+    pub fn from_item(t: TodoItem, view_date: NaiveDate) -> Self {
+        let origin_date = if t.target_date < view_date && !t.is_loop {
+            Some(t.target_date)
+        } else {
+            None
+        };
         Self {
             id: t.id,
             title: t.title,
             target_date: t.target_date,
+            origin_date,
             is_completed: t.is_completed,
             completed_at: t.completed_at,
             coin_reward: t.coin_reward,
@@ -347,6 +355,13 @@ impl From<TodoItem> for TodoResponse {
             created_at: t.created_at,
             updated_at: t.updated_at,
         }
+    }
+}
+
+impl From<TodoItem> for TodoResponse {
+    fn from(t: TodoItem) -> Self {
+        let d = t.target_date;
+        Self::from_item(t, d)
     }
 }
 

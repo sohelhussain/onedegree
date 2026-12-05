@@ -10,6 +10,7 @@ pub enum ApiError {
     BadRequest(String),
     Unauthorized(String),
     Forbidden(String),
+    LimitReached { code: &'static str, message: String },
     EmailNotVerified(String),
     TooManyRequests(String),
     NotFound(String),
@@ -22,6 +23,9 @@ impl std::fmt::Display for ApiError {
             ApiError::BadRequest(msg) => write!(f, "Bad Request: {}", msg),
             ApiError::Unauthorized(msg) => write!(f, "Unauthorized: {}", msg),
             ApiError::Forbidden(msg) => write!(f, "Forbidden: {}", msg),
+            ApiError::LimitReached { code, message } => {
+                write!(f, "Limit Reached ({}): {}", code, message)
+            }
             ApiError::EmailNotVerified(msg) => write!(f, "Email Not Verified: {}", msg),
             ApiError::TooManyRequests(msg) => write!(f, "Too Many Requests: {}", msg),
             ApiError::NotFound(msg) => write!(f, "Not Found: {}", msg),
@@ -38,6 +42,7 @@ impl IntoResponse for ApiError {
             ApiError::BadRequest(msg) => (StatusCode::BAD_REQUEST, "BAD_REQUEST", msg),
             ApiError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED", msg),
             ApiError::Forbidden(msg) => (StatusCode::FORBIDDEN, "FORBIDDEN", msg),
+            ApiError::LimitReached { code, message } => (StatusCode::FORBIDDEN, code, message),
             ApiError::EmailNotVerified(msg) => (StatusCode::FORBIDDEN, "EMAIL_NOT_VERIFIED", msg),
             ApiError::TooManyRequests(msg) => {
                 (StatusCode::TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", msg)

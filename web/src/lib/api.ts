@@ -2,12 +2,21 @@ import {
   ActionItem,
   AddActionPayload,
   AuthResponse,
+  CoinLedgerEntry,
+  CompleteTodoResponse,
   CreateGoalPayload,
+  CreateTodoPayload,
   GoalWithActions,
+  ListTodosResponse,
   MessageResponse,
   RefreshResponse,
+  TickItem,
+  TickStatus,
+  TodoItem,
+  UndoTickResponse,
   UpdateActionPayload,
   UpdateGoalPayload,
+  UpdateTodoPayload,
 } from "./types";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/v1";
@@ -144,7 +153,20 @@ export async function apiClient<T>(
     throw new ApiError(message, response.status, code);
   }
 
-  return response.json();
+  if (
+    response.status === 204 ||
+    response.status === 205 ||
+    response.headers.get("content-length") === "0"
+  ) {
+    return undefined as T;
+  }
+
+  const text = await response.text();
+  if (!text.trim()) {
+    return undefined as T;
+  }
+
+  return JSON.parse(text) as T;
 }
 
 export function registerAccount(payload: {
@@ -253,5 +275,68 @@ export function updateActionApi(
 export function archiveActionApi(actionId: string): Promise<ActionItem> {
   return apiClient<ActionItem>(`/actions/${actionId}/archive`, {
     method: "POST",
+  });
+}
+
+export function listTicksApi(from?: string, to?: string): Promise<TickItem[]> {
+  const params = new URLSearchParams();
+  if (from) params.set("from", from);
+  if (to) params.set("to", to);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return apiClient<TickItem[]>(`/ticks${qs}`);
+}
+
+export function upsertTickApi(
+  actionId: string,
+  payload: { date?: string; status: TickStatus; notes?: string }
+): Promise<TickItem> {
+  return apiClient<TickItem>(`/actions/${actionId}/tick`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function undoTickApi(actionId: string, date?: string): Promise<UndoTickResponse> {
+  const qs = date ? `?date=${encodeURIComponent(date)}` : "";
+  return apiClient<UndoTickResponse>(`/actions/${actionId}/tick${qs}`, {
+    method: "DELETE",
+  });
+}
+
+export function listCoinLedgerApi(limit = 50, offset = 0): Promise<CoinLedgerEntry[]> {
+  return apiClient<CoinLedgerEntry[]>(`/coins/ledger?limit=${limit}&offset=${offset}`);
+}
+
+export function listTodosApi(date?: string): Promise<ListTodosResponse> {
+  const qs = date ? `?date=${encodeURIComponent(date)}` : "";
+  return apiClient<ListTodosResponse>(`/todos${qs}`);
+}
+
+export function createTodoApi(payload: CreateTodoPayload): Promise<TodoItem> {
+  return apiClient<TodoItem>("/todos", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateTodoApi(
+  todoId: string,
+  payload: UpdateTodoPayload
+): Promise<TodoItem> {
+  return apiClient<TodoItem>(`/todos/${todoId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function completeTodoApi(todoId: string): Promise<CompleteTodoResponse> {
+  return apiClient<CompleteTodoResponse>(`/todos/${todoId}/complete`, {
+    method: "POST",
+  });
+}
+
+export function deleteTodoApi(todoId: string): Promise<void> {
+  return apiClient<void>(`/todos/${todoId}`, {
+    method: "DELETE",
   });
 }

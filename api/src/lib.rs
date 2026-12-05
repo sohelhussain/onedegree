@@ -171,6 +171,7 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
         .allow_methods([
             Method::GET,
             Method::POST,
+            Method::PUT,
             Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,
@@ -212,11 +213,20 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
             "/v1/goals",
             get(routes::goals::list_goals).post(routes::goals::create_goal),
         )
-        .route("/v1/goals/{id}", axum::routing::patch(routes::goals::update_goal))
+        .route(
+            "/v1/goals/{id}",
+            axum::routing::patch(routes::goals::update_goal),
+        )
         .route("/v1/goals/{id}/archive", post(routes::goals::archive_goal))
         .route("/v1/goals/{id}/actions", post(routes::goals::add_action))
-        .route("/v1/actions/{id}", axum::routing::patch(routes::goals::update_action))
-        .route("/v1/actions/{id}/archive", post(routes::goals::archive_action))
+        .route(
+            "/v1/actions/{id}",
+            axum::routing::patch(routes::goals::update_action),
+        )
+        .route(
+            "/v1/actions/{id}/archive",
+            post(routes::goals::archive_action),
+        )
         // Ticks & Coin Ledger
         .route("/v1/ticks", get(routes::ticks::list_ticks))
         .route(
@@ -233,7 +243,10 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
             "/v1/todos/{id}",
             axum::routing::patch(routes::todos::update_todo).delete(routes::todos::delete_todo),
         )
-        .route("/v1/todos/{id}/complete", post(routes::todos::complete_todo))
+        .route(
+            "/v1/todos/{id}/complete",
+            post(routes::todos::complete_todo),
+        )
         .merge(SwaggerUi::new("/v1/swagger-ui").url("/v1/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(Extension(app_state))
         .layer(TraceLayer::new_for_http())

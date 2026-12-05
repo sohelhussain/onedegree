@@ -153,7 +153,9 @@ async fn test_goal_and_action_crud_defaults_and_bounds() {
         .uri(format!("/v1/goals/{goal_id}"))
         .header(AUTHORIZATION, format!("Bearer {token}"))
         .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "title": "Ship 1degree v1" }).to_string()))
+        .body(Body::from(
+            json!({ "title": "Ship 1degree v1" }).to_string(),
+        ))
         .unwrap();
     let res = app.clone().oneshot(edit_goal_req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -265,7 +267,10 @@ async fn test_security_idor_and_extra_fields_rejected() {
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(json!({ "title": "Hacked" }).to_string()))
         .unwrap();
-    assert_eq!(app.clone().oneshot(edit_b).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.clone().oneshot(edit_b).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
 
     // User A cannot archive B's goal
     let arch_b = Request::builder()
@@ -274,7 +279,10 @@ async fn test_security_idor_and_extra_fields_rejected() {
         .header(AUTHORIZATION, format!("Bearer {token_a}"))
         .body(Body::empty())
         .unwrap();
-    assert_eq!(app.clone().oneshot(arch_b).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.clone().oneshot(arch_b).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
 
     // User A cannot add an action to B's goal
     let add_b = Request::builder()
@@ -286,7 +294,10 @@ async fn test_security_idor_and_extra_fields_rejected() {
             json!({ "title": "Injected", "duration_minutes": 10 }).to_string(),
         ))
         .unwrap();
-    assert_eq!(app.clone().oneshot(add_b).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.clone().oneshot(add_b).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
 
     // User A cannot edit or archive B's action
     let edit_act_b = Request::builder()
@@ -296,7 +307,10 @@ async fn test_security_idor_and_extra_fields_rejected() {
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(json!({ "duration_minutes": 20 }).to_string()))
         .unwrap();
-    assert_eq!(app.clone().oneshot(edit_act_b).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.clone().oneshot(edit_act_b).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
 
     // Extra fields in body are rejected
     let extra_goal = Request::builder()
@@ -337,29 +351,34 @@ async fn test_free_limits_enforced_and_premium_admin_unlimited() {
     let (prem_user, prem_token) = create_test_user(&state, UserRole::User, true).await;
     let (admin_user, admin_token) = create_test_user(&state, UserRole::Admin, false).await;
 
-    // Free user: 2 goals allowed, 3rd rejected
+    // Free user: 3 goals allowed, 4th rejected
     let mut goal_ids = Vec::new();
-    for i in 1..=2 {
+    for i in 1..=3 {
         let req = Request::builder()
             .method("POST")
             .uri("/v1/goals")
             .header(AUTHORIZATION, format!("Bearer {free_token}"))
             .header(CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "title": format!("Goal {i}") }).to_string()))
+            .body(Body::from(
+                json!({ "title": format!("Goal {i}") }).to_string(),
+            ))
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::CREATED);
         goal_ids.push(json_body(res).await["id"].as_str().unwrap().to_string());
     }
 
-    let req3 = Request::builder()
+    let req4 = Request::builder()
         .method("POST")
         .uri("/v1/goals")
         .header(AUTHORIZATION, format!("Bearer {free_token}"))
         .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "title": "Goal 3" }).to_string()))
+        .body(Body::from(json!({ "title": "Goal 4" }).to_string()))
         .unwrap();
-    assert_eq!(app.clone().oneshot(req3).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        app.clone().oneshot(req4).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
 
     // Free user: 5 actions allowed on goal 1, 6th rejected
     let g1 = &goal_ids[0];
@@ -373,7 +392,10 @@ async fn test_free_limits_enforced_and_premium_admin_unlimited() {
                 json!({ "title": format!("Act {i}"), "duration_minutes": 10 }).to_string(),
             ))
             .unwrap();
-        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::CREATED);
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::CREATED
+        );
     }
 
     let req6 = Request::builder()
@@ -385,7 +407,10 @@ async fn test_free_limits_enforced_and_premium_admin_unlimited() {
             json!({ "title": "Act 6", "duration_minutes": 10 }).to_string(),
         ))
         .unwrap();
-    assert_eq!(app.clone().oneshot(req6).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        app.clone().oneshot(req6).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
 
     // Premium and Admin users can create 3 goals with 6 actions each
     for token in [&prem_token, &admin_token] {
@@ -402,7 +427,10 @@ async fn test_free_limits_enforced_and_premium_admin_unlimited() {
                     json!({ "title": format!("Unlimited {g}"), "actions": actions }).to_string(),
                 ))
                 .unwrap();
-            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::CREATED);
+            assert_eq!(
+                app.clone().oneshot(req).await.unwrap().status(),
+                StatusCode::CREATED
+            );
         }
     }
 

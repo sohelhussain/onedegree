@@ -15,8 +15,9 @@ use crate::{
     auth::AuthUser,
     errors::ApiError,
     models::{
-        CompleteTodoResponse, CreateTodoRequest, ListTodosResponse, MAX_TODOS_PER_DAY,
-        TODO_COIN_REWARD, TODO_DAILY_PAID_CAP, TodoItem, TodoResponse, UpdateTodoRequest,
+        CompleteTodoResponse, CreateTodoRequest, ListTodosResponse, MAX_OPEN_TODOS,
+        MAX_TODOS_PER_DAY, TODO_COIN_REWARD, TODO_DAILY_PAID_CAP, TodoItem, TodoResponse,
+        UpdateTodoRequest,
     },
 };
 
@@ -156,8 +157,20 @@ pub async fn list_todos(
                COALESCE(duration_minutes, 10)::integer as "duration_minutes!",
                created_at, updated_at
         FROM todos
-        WHERE user_id = $1 AND target_date = $2
-        ORDER BY is_completed ASC, created_at ASC
+        WHERE user_id = $1
+          AND (
+              target_date = $2
+              OR (
+                  is_loop = FALSE
+                  AND is_completed = FALSE
+                  AND target_date < $2
+                  AND loop_source_id IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM todos child WHERE child.loop_source_id = todos.id
+                  )
+              )
+          )
+        ORDER BY is_completed ASC, target_date ASC, created_at ASC
         "#,
         auth_user.id,
         target_date
@@ -176,7 +189,10 @@ pub async fn list_todos(
         daily_coin_cap: TODO_DAILY_PAID_CAP,
         max_todos_per_day: MAX_TODOS_PER_DAY,
         coin_balance: user_row.coin_balance,
-        todos: todos.into_iter().map(TodoResponse::from).collect(),
+        todos: todos
+            .into_iter()
+            .map(|t| TodoResponse::from_item(t, target_date))
+            .collect(),
     }))
 }
 
@@ -231,9 +247,30 @@ pub async fn create_todo(
     .await?;
 
     if day_count >= MAX_TODOS_PER_DAY {
-        return Err(ApiError::Forbidden(format!(
-            "Maximum {MAX_TODOS_PER_DAY} to-dos per day reached"
-        )));
+        return Err(ApiError::LimitReached {
+            code: "TODO_DAILY_LIMIT_REACHED",
+            message: format!("You can create up to {MAX_TODOS_PER_DAY} to-dos per day."),
+        });
+    }
+
+    let open_count = sqlx::query_scalar!(
+        r#"
+        SELECT COUNT(*)::bigint as "count!"
+        FROM todos
+        WHERE user_id = $1 AND is_completed = FALSE
+        "#,
+        auth_user.id
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if open_count >= MAX_OPEN_TODOS {
+        return Err(ApiError::LimitReached {
+            code: "TODO_OPEN_LIMIT_REACHED",
+            message: format!(
+                "You have reached the limit of {MAX_OPEN_TODOS} open to-dos. Complete or delete some first."
+            ),
+        });
     }
 
     let todo = sqlx::query_as!(

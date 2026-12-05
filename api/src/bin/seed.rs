@@ -28,22 +28,21 @@ async fn main() {
         .await
         .expect("Failed to run migrations");
 
-    let target_email = std::env::args().nth(1).or_else(|| std::env::var("SEED_USER_EMAIL").ok());
+    let target_email = std::env::args()
+        .nth(1)
+        .or_else(|| std::env::var("SEED_USER_EMAIL").ok());
 
     let user_id: Option<Uuid> = match target_email {
-        Some(ref email) => sqlx::query_scalar!(
-            "SELECT id FROM users WHERE email = $1 LIMIT 1",
-            email
-        )
-        .fetch_optional(&pool)
-        .await
-        .expect("Failed to query user by email"),
-        None => sqlx::query_scalar!(
-            "SELECT id FROM users ORDER BY created_at DESC LIMIT 1"
-        )
-        .fetch_optional(&pool)
-        .await
-        .expect("Failed to query local user"),
+        Some(ref email) => {
+            sqlx::query_scalar!("SELECT id FROM users WHERE email = $1 LIMIT 1", email)
+                .fetch_optional(&pool)
+                .await
+                .expect("Failed to query user by email")
+        }
+        None => sqlx::query_scalar!("SELECT id FROM users ORDER BY created_at DESC LIMIT 1")
+            .fetch_optional(&pool)
+            .await
+            .expect("Failed to query local user"),
     };
 
     let Some(user_id) = user_id else {

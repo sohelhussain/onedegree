@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO todos (user_id, title, target_date)\n        SELECT $1, 'Bulk open ' || gs, ($2::date - ((gs / 50) + 10))\n        FROM generate_series(1, 498) AS gs\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Date"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b88096502a0956310a4b2281b74bfc7c48c60a26e213eeac44244e92287ca294"
+}

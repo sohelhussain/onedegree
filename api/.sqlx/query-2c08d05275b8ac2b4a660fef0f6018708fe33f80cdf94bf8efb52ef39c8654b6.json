@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    UPDATE action_logs\n                    SET status = 'missed',\n                        coins_earned = 0,\n                        completed_at = now(),\n                        notes = COALESCE($1, notes)\n                    WHERE id = $2\n                    RETURNING id, status, coins_earned, completed_at, notes\n                    ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "status",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "coins_earned",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "completed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "notes",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "2c08d05275b8ac2b4a660fef0f6018708fe33f80cdf94bf8efb52ef39c8654b6"
+}
