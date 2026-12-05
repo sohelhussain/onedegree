@@ -131,7 +131,11 @@ dev-api-neon:
 		echo "Error: DATABASE_URL_NEON not found in api/.env or .env"; \
 		exit 1; \
 	fi; \
-	DATABASE_URL="$$NEON_URL" cargo run --manifest-path api/Cargo.toml
+	if [ -f api/.env ]; then \
+		cd api && DATABASE_URL="$$NEON_URL" cargo run; \
+	else \
+		DATABASE_URL="$$NEON_URL" cargo run --manifest-path api/Cargo.toml; \
+	fi
 
 dev-web:
 	cd web && pnpm dev

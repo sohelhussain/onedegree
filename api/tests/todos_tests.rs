@@ -41,7 +41,7 @@ async fn setup_test_app() -> (Router, Arc<AppState>) {
         "DATABASE_URL" => Some(db_url.clone()),
         "CORS_ORIGIN" => Some("http://localhost:3000".to_string()),
         "MAILER" => Some("console".to_string()),
-        "ADMIN_EMAILS" => Some("admin_test@example.test".to_string()),
+        "ADMIN_EMAILS" => Some("admin@example.test".to_string()),
         _ => std::env::var(k).ok(),
     })
     .expect("Valid test configuration");

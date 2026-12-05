@@ -45,7 +45,7 @@ async fn setup_test_app_with_mailer(mailer: Arc<dyn Mailer>) -> (Router, Arc<App
         "DATABASE_URL" => Some(db_url.clone()),
         "CORS_ORIGIN" => Some("http://localhost:3000".to_string()),
         "MAILER" => Some("console".to_string()),
-        "ADMIN_EMAILS" => Some("admin_test@example.test".to_string()),
+        "ADMIN_EMAILS" => Some("admin@example.test".to_string()),
         _ => std::env::var(k).ok(),
     })
     .expect("Valid test configuration");
@@ -374,7 +374,7 @@ async fn test_unverified_email_cannot_become_admin() {
     let mailer = Arc::new(RecordingMailer::default());
     let (app, state) = setup_test_app_with_mailer(mailer.clone()).await;
 
-    let admin_email = "admin_test@example.test";
+    let admin_email = "admin@example.test";
     let password = "AdminPassword123!";
 
     let _ = sqlx::query!("DELETE FROM users WHERE LOWER(email) = $1", admin_email)
@@ -457,7 +457,7 @@ async fn test_admin_has_premium() {
     // 1. Test unit function has_premium
     let admin_user = User {
         id: Uuid::new_v4(),
-        email: Some("admin@example.com".into()),
+        email: Some("admin@example.test".into()),
         password_hash: None,
         full_name: Some("Admin".into()),
         avatar_url: None,
