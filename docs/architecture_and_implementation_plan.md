@@ -243,7 +243,7 @@ onedegree/
    - `POST /v1/auth/resend-verification` always returns a generic `200 OK` whether or not a pending sign-up exists, enforces per-IP and per-email rate limits plus a 60-second per-email cooldown and 24h cap of 5, and rotates `token_hash` cleanly.
    - `MAILER` selects `console` (default for `development`/`local`/`test`, used by `make dev`), `file` (`local`/`test` only, writing JSONL to `/tmp/onedegree-mail-outbox.jsonl` with mode `0600`), or `resend` (`resend-rs`, also enabled in local dev via `make dev-mail`). Missing or unknown `APP_ENV` fails closed as `production`, refusing `console`/`file` and requiring `resend` + HTTPS `WEB_BASE_URL`.
 3. **Role & Admin Privileges**:
-   - `ADMIN_EMAILS` read from environment (e.g. `sohelhussaing@gmail.com`).
+   - `ADMIN_EMAILS` read from environment (e.g. `admin@example.test`; empty list when unset in local/development, required to be set in staging/production with explicit empty allowed).
    - A user is granted `role = 'admin'` **only upon verified email** (Google `email_verified == true` or confirmed password email verification token).
    - Unverified accounts cannot become admin.
    - No API endpoint may alter a user's role. Protected routes use the `RequireAdmin` extractor.

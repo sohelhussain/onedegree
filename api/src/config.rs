@@ -32,7 +32,7 @@ pub enum MailerKind {
     Resend,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Config {
     pub app_env: AppEnv,
     pub database_url: String,
@@ -50,6 +50,38 @@ pub struct Config {
     pub mail_from: Option<String>,
     pub web_base_url: String,
     pub mail_outbox_path: String,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("app_env", &self.app_env)
+            .field("database_url", &"[redacted]")
+            .field("port", &self.port)
+            .field("jwt_secret", &"[redacted]")
+            .field(
+                "jwt_access_expiration_secs",
+                &self.jwt_access_expiration_secs,
+            )
+            .field(
+                "jwt_refresh_expiration_secs",
+                &self.jwt_refresh_expiration_secs,
+            )
+            .field("google_client_id", &self.google_client_id)
+            .field("google_jwks_url", &self.google_jwks_url)
+            .field("admin_emails", &self.admin_emails)
+            .field("cors_origin", &self.cors_origin)
+            .field("mailer", &self.mailer)
+            .field(
+                "resend_api_key",
+                &self.resend_api_key.as_ref().map(|_| "[redacted]"),
+            )
+            .field("resend_base_url", &self.resend_base_url)
+            .field("mail_from", &self.mail_from)
+            .field("web_base_url", &self.web_base_url)
+            .field("mail_outbox_path", &self.mail_outbox_path)
+            .finish()
+    }
 }
 
 pub fn is_loopback_host(host: &str) -> bool {
@@ -117,11 +149,12 @@ impl Config {
 
         if is_production {
             if scheme != "https" {
-                return Err("CORS_ORIGIN must use https in production".to_string());
+                return Err("CORS_ORIGIN must use https in staging or production".to_string());
             }
             if is_loopback_host(host) {
                 return Err(
-                    "CORS_ORIGIN cannot be localhost or 127.0.0.1 in production".to_string()
+                    "CORS_ORIGIN cannot be localhost or 127.0.0.1 in staging or production"
+                        .to_string(),
                 );
             }
         }
@@ -169,12 +202,12 @@ impl Config {
         };
 
         let app_env = AppEnv::from_raw(non_empty("APP_ENV").as_deref());
-        let is_production = app_env == AppEnv::Production;
 
         let cors_origin_raw = non_empty("CORS_ORIGIN").ok_or_else(|| {
             "CORS_ORIGIN environment variable is required; refusing to start".to_string()
         })?;
-        let cors_origin = Self::validate_cors_origin(&cors_origin_raw, is_production)?;
+        let cors_origin =
+            Self::validate_cors_origin(&cors_origin_raw, app_env.is_production_like())?;
 
         let database_url = match non_empty("DATABASE_URL") {
             Some(url) => url,
@@ -187,13 +220,31 @@ impl Config {
         };
 
         if app_env == AppEnv::Test {
-            let db_host = extract_url_host(&database_url)
-                .map_err(|e| format!("Invalid DATABASE_URL in test mode: {}", e))?;
+            let db_host = extract_url_host(&database_url).map_err(|_| {
+                "Invalid DATABASE_URL in test mode; must contain a valid host".to_string()
+            })?;
             if !is_loopback_host(&db_host) {
                 return Err(format!(
                     "APP_ENV=test refuses non-local DATABASE_URL host '{}' (only localhost or 127.0.0.1 allowed)",
                     db_host
                 ));
+            }
+        } else if matches!(app_env, AppEnv::Development | AppEnv::Local) {
+            let db_host = extract_url_host(&database_url)
+                .map_err(|_| "Invalid DATABASE_URL; must contain a valid host".to_string())?;
+            if !is_loopback_host(&db_host) {
+                let allowed_hosts: Vec<String> = non_empty("DEV_DB_HOST_ALLOWLIST")
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(|h| h.trim().to_ascii_lowercase())
+                    .filter(|h| !h.is_empty())
+                    .collect();
+                if !allowed_hosts.contains(&db_host.to_ascii_lowercase()) {
+                    return Err(format!(
+                        "APP_ENV={:?} refuses non-local DATABASE_URL host '{}': add it to DEV_DB_HOST_ALLOWLIST or use localhost/127.0.0.1",
+                        app_env, db_host
+                    ));
+                }
             }
         }
 
@@ -283,9 +334,15 @@ impl Config {
             None
         };
 
-        let admin_emails_str =
-            non_empty("ADMIN_EMAILS").unwrap_or_else(|| "sohelhussaing@gmail.com".into());
-        let admin_emails = admin_emails_str
+        let admin_emails_raw = get("ADMIN_EMAILS");
+        if app_env.is_production_like() && admin_emails_raw.is_none() {
+            return Err(
+                "ADMIN_EMAILS must be set in staging or production (empty value is allowed)"
+                    .to_string(),
+            );
+        }
+        let admin_emails = admin_emails_raw
+            .unwrap_or_default()
             .split(',')
             .map(|e| e.trim().to_lowercase())
             .filter(|e| !e.is_empty())
@@ -405,6 +462,7 @@ mod tests {
             ("MAILER", "resend"),
             ("RESEND_API_KEY", "re_dummy"),
             ("MAIL_FROM", "noreply@1degree.fit"),
+            ("ADMIN_EMAILS", "admin@example.test"),
             ("GOOGLE_JWKS_URL", "http://127.0.0.1:9999/certs"),
         ]);
         let cfg = Config::try_from_lookup(map_lookup(unknown_with_resend)).unwrap();
@@ -423,6 +481,7 @@ mod tests {
                 ("MAILER", mailer),
                 ("RESEND_API_KEY", "re_dummy"),
                 ("MAIL_FROM", "noreply@1degree.fit"),
+                ("ADMIN_EMAILS", "admin@example.test"),
                 ("WEB_BASE_URL", web_url),
             ])
         }
@@ -441,8 +500,8 @@ mod tests {
             Config::try_from_lookup(map_lookup(base_prod("resend", "https://1degree.fit"))).is_ok()
         );
 
-        // Staging also requires https WEB_BASE_URL and refuses console/file
-        let staging_http = HashMap::from([
+        // Staging also requires https WEB_BASE_URL and CORS_ORIGIN and rejects localhost
+        let staging_http_web = HashMap::from([
             ("APP_ENV", "staging"),
             ("CORS_ORIGIN", "https://staging.1degree.fit"),
             ("DATABASE_URL", "postgres://u:p@db.example/app"),
@@ -450,9 +509,128 @@ mod tests {
             ("MAILER", "resend"),
             ("RESEND_API_KEY", "re_dummy"),
             ("MAIL_FROM", "noreply@1degree.fit"),
+            ("ADMIN_EMAILS", ""),
             ("WEB_BASE_URL", "http://staging.1degree.fit"),
         ]);
-        assert!(Config::try_from_lookup(map_lookup(staging_http)).is_err());
+        assert!(Config::try_from_lookup(map_lookup(staging_http_web)).is_err());
+
+        let staging_http_cors = HashMap::from([
+            ("APP_ENV", "staging"),
+            ("CORS_ORIGIN", "http://staging.1degree.fit"),
+            ("DATABASE_URL", "postgres://u:p@db.example/app"),
+            ("JWT_SECRET", "12345678901234567890123456789012"),
+            ("MAILER", "resend"),
+            ("RESEND_API_KEY", "re_dummy"),
+            ("MAIL_FROM", "noreply@1degree.fit"),
+            ("ADMIN_EMAILS", ""),
+            ("WEB_BASE_URL", "https://staging.1degree.fit"),
+        ]);
+        assert!(Config::try_from_lookup(map_lookup(staging_http_cors)).is_err());
+
+        let staging_localhost_cors = HashMap::from([
+            ("APP_ENV", "staging"),
+            ("CORS_ORIGIN", "https://localhost:3000"),
+            ("DATABASE_URL", "postgres://u:p@db.example/app"),
+            ("JWT_SECRET", "12345678901234567890123456789012"),
+            ("MAILER", "resend"),
+            ("RESEND_API_KEY", "re_dummy"),
+            ("MAIL_FROM", "noreply@1degree.fit"),
+            ("ADMIN_EMAILS", ""),
+            ("WEB_BASE_URL", "https://staging.1degree.fit"),
+        ]);
+        assert!(Config::try_from_lookup(map_lookup(staging_localhost_cors)).is_err());
+
+        let staging_valid = HashMap::from([
+            ("APP_ENV", "staging"),
+            ("CORS_ORIGIN", "https://staging.1degree.fit"),
+            ("DATABASE_URL", "postgres://u:p@db.example/app"),
+            ("JWT_SECRET", "12345678901234567890123456789012"),
+            ("MAILER", "resend"),
+            ("RESEND_API_KEY", "re_dummy"),
+            ("MAIL_FROM", "noreply@1degree.fit"),
+            ("ADMIN_EMAILS", ""),
+            ("WEB_BASE_URL", "https://staging.1degree.fit"),
+        ]);
+        assert!(Config::try_from_lookup(map_lookup(staging_valid)).is_ok());
+    }
+
+    #[test]
+    fn test_admin_emails_policy_and_secret_debug_redaction() {
+        // Development: unset ADMIN_EMAILS -> empty list (no hardcoded owner default)
+        let dev_cfg = Config::try_from_lookup(map_lookup(HashMap::from([
+            ("APP_ENV", "development"),
+            ("CORS_ORIGIN", "http://localhost:3000"),
+        ])))
+        .unwrap();
+        assert!(dev_cfg.admin_emails.is_empty());
+
+        // Staging/Production: unset ADMIN_EMAILS -> error
+        let prod_missing_admin = HashMap::from([
+            ("APP_ENV", "production"),
+            ("CORS_ORIGIN", "https://1degree.fit"),
+            ("DATABASE_URL", "postgres://u:secret_db_pw@db.example/app"),
+            ("JWT_SECRET", "super-secret-jwt-value-for-test-only"),
+            ("MAILER", "resend"),
+            ("RESEND_API_KEY", "re_secret_test_value_12345"),
+            ("MAIL_FROM", "noreply@1degree.fit"),
+            ("WEB_BASE_URL", "https://1degree.fit"),
+        ]);
+        assert!(Config::try_from_lookup(map_lookup(prod_missing_admin.clone())).is_err());
+
+        // Staging/Production: explicit empty value is allowed
+        let mut prod_empty_admin = prod_missing_admin.clone();
+        prod_empty_admin.insert("ADMIN_EMAILS", "");
+        let prod_cfg = Config::try_from_lookup(map_lookup(prod_empty_admin)).unwrap();
+        assert!(prod_cfg.admin_emails.is_empty());
+
+        let dbg = format!("{:?}", prod_cfg);
+        assert!(!dbg.contains("super-secret-jwt-value-for-test-only"));
+        assert!(!dbg.contains("re_secret_test_value_12345"));
+        assert!(!dbg.contains("postgres://u:secret_db_pw@db.example/app"));
+        assert!(!dbg.contains("secret_db_pw"));
+        assert!(dbg.contains("[redacted]"));
+    }
+
+    #[test]
+    fn test_dev_and_local_db_host_allowlist() {
+        let neon_url =
+            "postgres://neon_user:neon_pw@ep-sample-dev.neon.tech/onedegree?sslmode=require";
+
+        for env_name in ["development", "local"] {
+            let err = Config::try_from_lookup(map_lookup(HashMap::from([
+                ("APP_ENV", env_name),
+                ("CORS_ORIGIN", "http://localhost:3000"),
+                ("DATABASE_URL", neon_url),
+            ])))
+            .unwrap_err();
+            assert!(
+                !err.contains("neon_pw"),
+                "error must never leak URL credentials"
+            );
+            assert!(!err.contains("postgres://"), "error must never leak URL");
+            assert!(err.contains("DEV_DB_HOST_ALLOWLIST"));
+
+            let ok = Config::try_from_lookup(map_lookup(HashMap::from([
+                ("APP_ENV", env_name),
+                ("CORS_ORIGIN", "http://localhost:3000"),
+                ("DATABASE_URL", neon_url),
+                (
+                    "DEV_DB_HOST_ALLOWLIST",
+                    "other.host, ep-sample-dev.neon.tech",
+                ),
+            ])));
+            assert!(ok.is_ok());
+
+            let loopback = Config::try_from_lookup(map_lookup(HashMap::from([
+                ("APP_ENV", env_name),
+                ("CORS_ORIGIN", "http://localhost:3000"),
+                (
+                    "DATABASE_URL",
+                    "postgres://postgres:postgres@127.0.0.1:5432/onedegree",
+                ),
+            ])));
+            assert!(loopback.is_ok());
+        }
     }
 
     #[test]

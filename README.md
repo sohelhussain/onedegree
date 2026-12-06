@@ -61,10 +61,11 @@ onedegree/
 - `DATABASE_URL`: Connection URL for PostgreSQL.
 - `LOCAL_DATABASE_URL`: Local PostgreSQL connection URL for testing and migrations.
 - `DATABASE_URL_NEON`: (Optional) Connection URL for Neon serverless PostgreSQL.
+- `DEV_DB_HOST_ALLOWLIST`: Comma-separated non-local database host names allowed when `APP_ENV` is `development` or `local` (required for `make dev-api-neon`).
 - `JWT_SECRET`: Secret key used for signing JWT tokens (min 32 bytes).
 - `JWT_ACCESS_EXPIRATION_SECS`: Expiration window for access tokens (e.g. `900` for 15m).
 - `JWT_REFRESH_EXPIRATION_SECS`: Expiration window for refresh tokens (e.g. `2592000` for 30d).
-- `ADMIN_EMAILS`: Comma-separated list of administrative email addresses.
+- `ADMIN_EMAILS`: Comma-separated list of administrative email addresses (defaults to empty when unset in `development`/`local`/`test`; required to be set in `staging`/`production`, explicit empty value allowed).
 - `GOOGLE_CLIENT_ID`: Google OAuth client ID for token verification.
 
 ### Frontend (`web/.env.local`)

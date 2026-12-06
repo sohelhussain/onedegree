@@ -120,8 +120,10 @@ stop:
 dev-api:
 	cd api && cargo run
 
+# Build offline with no secrets in env so dependency build scripts never see DATABASE_URL.
 dev-api-neon:
 	@echo "Starting 1degree API connected to Neon PostgreSQL..."
+	@env -u DATABASE_URL -u DATABASE_URL_NEON -u JWT_SECRET -u RESEND_API_KEY SQLX_OFFLINE=true cargo build --manifest-path api/Cargo.toml
 	@set -e; \
 	NEON_URL=$$(grep -E '^DATABASE_URL_NEON=' api/.env 2>/dev/null | head -n1 | cut -d'=' -f2-); \
 	if [ -z "$$NEON_URL" ]; then \
@@ -131,7 +133,11 @@ dev-api-neon:
 		echo "Error: DATABASE_URL_NEON not found in api/.env or .env"; \
 		exit 1; \
 	fi; \
-	DATABASE_URL="$$NEON_URL" cargo run --manifest-path api/Cargo.toml
+	if [ -f api/.env ]; then \
+		cd api && DATABASE_URL="$$NEON_URL" exec ./target/debug/api; \
+	else \
+		DATABASE_URL="$$NEON_URL" exec api/target/debug/api; \
+	fi
 
 dev-web:
 	cd web && pnpm dev
