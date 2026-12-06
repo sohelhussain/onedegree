@@ -50,6 +50,10 @@ onedegree/
      make dev-mail
      ```
    - Or run services individually (`make dev-api` and `make dev-web`): API runs on `http://localhost:8080` (`http://localhost:8080/v1`) and Web runs on [http://localhost:3000](http://localhost:3000).
+4. **Seed local development data & run E2E**:
+   - `make seed`: seeds sample goals and daily actions into the local database for the latest local user.
+   - `make seed-history`: idempotently seeds 400 days of synthetic stats history (3 goals × 5 actions) for the latest local user. Use `make seed-history EMAIL=<address>` to seed a specific local account (e.g. a second free account); refuses unless `DATABASE_URL` points to `localhost`/loopback and refuses addresses not already registered in the local database.
+   - `make e2e`: runs the full Playwright suite (`chromium` and `webkit`) under `caffeinate -di` to keep the macOS display awake during WebKit runs.
 
 ### Test on your phone
 
