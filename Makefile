@@ -1,4 +1,4 @@
-.PHONY: help db-up db-down db-logs dev dev-mail dev-api dev-api-neon dev-web stop build check clean
+.PHONY: help db-up db-down db-logs dev dev-mail dev-api dev-api-neon dev-web stop build check clean seed seed-history e2e
 
 # Default target
 help:
@@ -17,6 +17,9 @@ help:
 	@echo "  make check         Verify compilation of both api and web"
 	@echo "  make build         Build release artifacts for both api and web"
 	@echo "  make clean         Remove target and node_modules artifacts"
+	@echo "  make seed          Seed sample goals for latest local user"
+	@echo "  make seed-history  Seed 400 days of synthetic stats history locally (optional EMAIL=addr)"
+	@echo "  make e2e           Run Playwright suite under caffeinate -di"
 	@echo "========================================================================"
 
 # Database Commands
@@ -156,4 +159,19 @@ clean:
 	rm -rf web/.next
 
 seed:
-	cd api && cargo run --bin seed
+	@if [ -n "$(EMAIL)" ]; then \
+		cd api && SQLX_OFFLINE=true SEED_USER_EMAIL="$(EMAIL)" cargo run --bin seed; \
+	else \
+		cd api && SQLX_OFFLINE=true cargo run --bin seed; \
+	fi
+
+seed-history:
+	@if [ -n "$(EMAIL)" ]; then \
+		cd api && SQLX_OFFLINE=true SEED_USER_EMAIL="$(EMAIL)" cargo run --bin seed -- --history; \
+	else \
+		cd api && SQLX_OFFLINE=true cargo run --bin seed -- --history; \
+	fi
+
+e2e:
+	@command -v caffeinate >/dev/null 2>&1 || { echo "Error: caffeinate is required on macOS to keep the display awake during WebKit E2E tests." >&2; exit 1; }
+	cd web && caffeinate -di pnpm exec playwright test
