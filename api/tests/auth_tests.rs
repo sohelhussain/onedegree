@@ -2581,3 +2581,220 @@ async fn test_daily_cap_5_and_24h_reset_plus_google_clears_pending() {
     .unwrap();
     assert_eq!(mailer.sent_verification.lock().await.len(), 6);
 }
+
+#[tokio::test]
+async fn test_google_auth_links_existing_email_admin_and_blocks_hijack() {
+    const TEST_RSA_N_B64: &str = "qZuuEO-RGc3V6tmvuf5gCYVcJ27K6LTccbJLuDDtdrB128ZS33tUkZOHJ7fmJc0Rev-qgrPxr5nNEipRzcEG-vicxtWrqTWfoLnjFnOKmXAdvwraJ10lY7EtdX2CI8DkzEROHl57IvZPUb80GBo_kMueR5BXPPbhgQp33fBkU13ItjYSQ0ccEsFBNvIb4G7bsIPsxvW9Y0TEHjHSjKk1B_ioCNEHiYO0spQ5l8qEKtwf9Rql9bnFyhWHnBSAdCnBF-8sXdbXrNcRO4gl268b9eP4JRWa6DHqUgygF2mOAXKccJeKX_WnrPyiQTwL0YdkKIOAvBehC3aeA-PDa5AMUw";
+    const TEST_RSA_E_B64: &str = "AQAB";
+    const TEST_RSA_PRIVATE_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCpm64Q75EZzdXq\n2a+5/mAJhVwnbsrotNxxsku4MO12sHXbxlLfe1SRk4cnt+YlzRF6/6qCs/Gvmc0S\nKlHNwQb6+JzG1aupNZ+gueMWc4qZcB2/CtonXSVjsS11fYIjwOTMRE4eXnsi9k9R\nvzQYGj+Qy55HkFc89uGBCnfd8GRTXci2NhJDRxwSwUE28hvgbtuwg+zG9b1jRMQe\nMdKMqTUH+KgI0QeJg7SylDmXyoQq3B/1GqX1ucXKFYecFIB0KcEX7yxd1tes1xE7\niCXbrxv14/glFZroMepSDKAXaY4Bcpxwl4pf9aes/KJBPAvRh2Qog4C8F6ELdp4D\n48NrkAxTAgMBAAECggEAUlHRt72W5vfNAloanML2WNil5Cu1hyG1NufLMYBp2OgH\npB5LfdWNs8RvXls29JTmDZVGbH6q6MhUzKLGpn8wBKKi8Symzw9MRUXDjtOQay2L\n+nvpax6d9Zd6kWJTxkeqpOvoIHxJ9qumzu3m+mXPAVeaoHBRrzDCPY/Xotw4zW7W\nHeHaW2URA+VzW6DSZVN03sJD8tbVcmo2feK9kBtuJZSEsTKD6RCHQMFtpxx7rXFk\n3hTWKbgEW2NFkoLIpsv3Dkco9bWQ1T+FgDLaC2aXsOwszrqq0KrDC6JiwXdcPKpj\n9c6Ju6iJPYWS6DMfrtYuj9iKGNodQtGI4kevlQakkQKBgQDf92ybweThuc/ZEQ9o\ntTvkCK0hPvI+fA4pDIHV7rvw8Gz060W3Lu9XUkmT9GlTKY8rDNrKTXCAvWTZK/vS\nqzUvSF+wTZvU9srwKJGsluUzd3DbUqmxdxjOGlxY0xzToCNs8pyOb1EPrhAALgNH\nMuL8Zexsy9Lz9oAUA7b4/ttrowKBgQDB3enZz0hRTRSNFZtP/nsMmF+Xjzfwc+TX\nV0tM94sNXUgd9xF63Av8bwjMNW23UDyGGrW0kB7CO0F7+T8OIgcHeyQ9rdqETNS1\nIV282/K9Y0rON2C9nOIs/7ClPQPj+hIK6FhOaXfFMqW5r6ps1rTw6qxXconEx74Y\nfapW0rjnkQKBgCj/pR0aMGj118uXqOd1DcKfp/nHCRdRJFJ1XKsp6bOgf4GSNA/l\ngqDMinWQL1uu5uttjfusk2StxvFOcOnOt4yxRfsDKfyhNOMjug8LDGgQfFNZ3YCE\nGcFY6ADGnKdM0E9YVjpovEEPjxRJWAZHlW+4xL/hy/sm66k+SNdp6AbbAoGALu2A\nxfCfGM8Hwn8QcXSwZIQd35oTeGkVY+sFl0P0rO9/nYFJAexyGlDmWEg2nsEVZYDh\nqyuXxnyBhXj4AnvKJ81vIF8NHila8913y1eSkrWOTgyppjxro2jhYZ47atwFsg48\nEf8Ftv5jj2cuYdo3QnoL7b8UCkYvhc4lhY7Mo4ECgYAnYP23p91VcPfZribEI5FT\n6JJys7r1eqU7TkAbb4jizb0JPlCRJAld62i5qu01lJLLz3XbK7Bly8tFOZn1UFLi\nLQpYUhHNuuX9QAkFUGXIHI6kGKcc6Dgrz9hDeb11oEGwoWg0d+26PmvOMKKXENwT\nV/p2bEExzTXN82YC1dRMyg==\n-----END PRIVATE KEY-----";
+
+    async fn jwks_handler() -> Json<Value> {
+        Json(json!({
+            "keys": [{
+                "kid": "test-kid-link",
+                "kty": "RSA",
+                "alg": "RS256",
+                "n": TEST_RSA_N_B64,
+                "e": TEST_RSA_E_B64
+            }]
+        }))
+    }
+
+    let jwks_app = Router::new().route("/certs", get(jwks_handler));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let jwks_server = tokio::spawn(async move {
+        axum::serve(listener, jwks_app).await.unwrap();
+    });
+
+    let jwks_url = format!("http://{}/certs", addr);
+    let db_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/onedegree".to_string());
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await
+        .unwrap();
+
+    let admin_email = format!("admin_google_link_{}@example.test", Uuid::new_v4());
+    let unverified_target_email = format!("unverified_link_{}@example.test", Uuid::new_v4());
+
+    let env_map = HashMap::from([
+        ("APP_ENV", "test"),
+        ("DATABASE_URL", db_url.as_str()),
+        ("CORS_ORIGIN", "http://localhost:3000"),
+        ("ADMIN_EMAILS", admin_email.as_str()),
+        (
+            "GOOGLE_CLIENT_ID",
+            "test-google-client.apps.googleusercontent.com",
+        ),
+        ("GOOGLE_JWKS_URL", jwks_url.as_str()),
+    ]);
+    let config = Config::try_from_lookup(|k| env_map.get(k).map(|v| (*v).to_string())).unwrap();
+
+    let state = Arc::new(AppState {
+        pool: pool.clone(),
+        config: config.clone(),
+        google_verifier: GoogleVerifier::with_jwks_url(
+            config.google_client_id.clone(),
+            config.google_jwks_url.clone(),
+        ),
+        mailer: Arc::new(ConsoleMailer::default()),
+        rate_limiter: RateLimiter::new(),
+    });
+    let app = create_router(state);
+
+    // Pre-existing email-registered admin account (no google identity row yet)
+    let existing_admin_id = sqlx::query_scalar!(
+        r#"
+        INSERT INTO users (email, full_name, timezone, role, email_verified_at)
+        VALUES ($1, 'Captain Admin', 'UTC', 'admin', now())
+        RETURNING id
+        "#,
+        admin_email
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let enc_key = EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_PEM.as_bytes()).unwrap();
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("test-kid-link".to_string());
+    let now_ts = Utc::now().timestamp() as usize;
+
+    // 1. Verified Google token matching existing email (mixed case) links cleanly instead of 500 uq_users_lower_email
+    let mixed_case_email = format!(" {} ", admin_email.to_uppercase());
+    let owner_sub = format!("sub_owner_{}", Uuid::new_v4());
+    let owner_token = encode(
+        &header,
+        &GoogleIdTokenPayload {
+            iss: "https://accounts.google.com".into(),
+            aud: config.google_client_id.clone(),
+            sub: owner_sub.clone(),
+            exp: now_ts + 300,
+            email: Some(mixed_case_email),
+            email_verified: Some(true),
+            name: Some("Updated Name Should Not Clobber".into()),
+            picture: Some("https://lh3.googleusercontent.com/a/admin".into()),
+        },
+        &enc_key,
+    )
+    .unwrap();
+
+    let res_link = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/google")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "id_token": owner_token })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_link.status(), StatusCode::OK);
+    let body_link: Value =
+        serde_json::from_slice(&res_link.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body_link["user"]["id"], existing_admin_id.to_string());
+    assert_eq!(body_link["user"]["role"], "admin");
+    assert_eq!(body_link["user"]["full_name"], "Captain Admin");
+
+    // 2. Subsequent login with same sub succeeds
+    let res_repeat = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/google")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "id_token": owner_token })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_repeat.status(), StatusCode::OK);
+
+    // 3. A different Google sub claiming the already-linked email is blocked with 403
+    let other_sub_token = encode(
+        &header,
+        &GoogleIdTokenPayload {
+            iss: "https://accounts.google.com".into(),
+            aud: config.google_client_id.clone(),
+            sub: format!("sub_other_{}", Uuid::new_v4()),
+            exp: now_ts + 300,
+            email: Some(admin_email.clone()),
+            email_verified: Some(true),
+            name: None,
+            picture: None,
+        },
+        &enc_key,
+    )
+    .unwrap();
+    let res_other = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/google")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "id_token": other_sub_token })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_other.status(), StatusCode::FORBIDDEN);
+
+    // 4. Unverified Google email claiming an existing email account is blocked with 403
+    let unverified_uid = sqlx::query_scalar!(
+        "INSERT INTO users (email, timezone, email_verified_at) VALUES ($1, 'UTC', now()) RETURNING id",
+        unverified_target_email
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let unverified_token = encode(
+        &header,
+        &GoogleIdTokenPayload {
+            iss: "https://accounts.google.com".into(),
+            aud: config.google_client_id,
+            sub: format!("sub_unverified_{}", Uuid::new_v4()),
+            exp: now_ts + 300,
+            email: Some(unverified_target_email),
+            email_verified: Some(false),
+            name: None,
+            picture: None,
+        },
+        &enc_key,
+    )
+    .unwrap();
+    let res_unv = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/google")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "id_token": unverified_token })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_unv.status(), StatusCode::FORBIDDEN);
+
+    sqlx::query!(
+        "DELETE FROM users WHERE id = ANY($1)",
+        &[existing_admin_id, unverified_uid]
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    jwks_server.abort();
+}

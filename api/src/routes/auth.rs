@@ -185,17 +185,29 @@ pub async fn google_auth(
 
     let mut tx = state.pool.begin().await?;
 
+    let normalized_email = claims
+        .email
+        .as_deref()
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| !e.is_empty());
+    let google_email_verified = claims.email_verified.unwrap_or(false);
+
     // Determine initial role: Admin only if email is verified and in ADMIN_EMAILS
-    let initial_role = if let Some(ref em) = claims.email {
-        let lower = em.trim().to_lowercase();
-        if claims.email_verified.unwrap_or(false) && state.config.admin_emails.contains(&lower) {
+    let initial_role = match normalized_email {
+        Some(ref lower) if google_email_verified && state.config.admin_emails.contains(lower) => {
             UserRole::Admin
-        } else {
-            UserRole::User
         }
-    } else {
-        UserRole::User
+        _ => UserRole::User,
     };
+
+    if let Some(ref em) = normalized_email {
+        sqlx::query!(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            format!("google_auth_email:{em}")
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
 
     let existing_user_id: Option<uuid::Uuid> = sqlx::query_scalar!(
         r#"
@@ -210,7 +222,7 @@ pub async fn google_auth(
 
     let user = match existing_user_id {
         Some(uid) => {
-            if claims.email_verified.unwrap_or(false) {
+            if google_email_verified {
                 if initial_role == UserRole::Admin {
                     sqlx::query!(
                         r#"
@@ -251,42 +263,121 @@ pub async fn google_auth(
             .await?
         }
         None => {
-            let email_verified_at = if claims.email_verified.unwrap_or(false) {
-                Some(Utc::now())
+            let existing_by_email: Option<uuid::Uuid> = if let Some(ref em) = normalized_email {
+                sqlx::query_scalar!(
+                    r#"
+                    SELECT id
+                    FROM users
+                    WHERE LOWER(email) = $1
+                    LIMIT 1
+                    FOR UPDATE
+                    "#,
+                    em
+                )
+                .fetch_optional(&mut *tx)
+                .await?
             } else {
                 None
             };
 
-            let new_user = sqlx::query_as!(
-                User,
-                r#"
-                INSERT INTO users (email, full_name, avatar_url, timezone, role, email_verified_at)
-                VALUES ($1, $2, $3, 'UTC', $4, $5)
-                RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,
-                          email_verified_at, role as "role: UserRole", is_premium, premium_until,
-                          created_at, updated_at
-                "#,
-                claims.email,
-                claims.name,
-                claims.picture,
-                initial_role as UserRole,
-                email_verified_at
-            )
-            .fetch_one(&mut *tx)
-            .await?;
+            match existing_by_email {
+                Some(existing_uid) => {
+                    if !google_email_verified {
+                        return Err(ApiError::Forbidden(
+                            "An account with this email already exists. Verify your Google email or sign in with email and password.".into(),
+                        ));
+                    }
 
-            sqlx::query!(
-                r#"
-                INSERT INTO auth_identities (user_id, provider, provider_user_id)
-                VALUES ($1, 'google', $2)
-                "#,
-                new_user.id,
-                claims.sub
-            )
-            .execute(&mut *tx)
-            .await?;
+                    let existing_google_sub: Option<String> = sqlx::query_scalar!(
+                        r#"
+                        SELECT provider_user_id
+                        FROM auth_identities
+                        WHERE user_id = $1 AND provider = 'google'
+                        LIMIT 1
+                        "#,
+                        existing_uid
+                    )
+                    .fetch_optional(&mut *tx)
+                    .await?;
 
-            new_user
+                    if existing_google_sub.is_some() {
+                        return Err(ApiError::Forbidden(
+                            "This email is already linked to a different Google account.".into(),
+                        ));
+                    }
+
+                    sqlx::query!(
+                        r#"
+                        INSERT INTO auth_identities (user_id, provider, provider_user_id)
+                        VALUES ($1, 'google', $2)
+                        "#,
+                        existing_uid,
+                        claims.sub
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+
+                    sqlx::query_as!(
+                        User,
+                        r#"
+                        UPDATE users
+                        SET email_verified_at = COALESCE(email_verified_at, now()),
+                            full_name = COALESCE(full_name, $2),
+                            avatar_url = COALESCE(avatar_url, $3),
+                            role = CASE WHEN $4 THEN 'admin'::user_role ELSE role END,
+                            updated_at = now()
+                        WHERE id = $1
+                        RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,
+                                  email_verified_at, role as "role: UserRole", is_premium, premium_until,
+                                  created_at, updated_at
+                        "#,
+                        existing_uid,
+                        claims.name,
+                        claims.picture,
+                        initial_role == UserRole::Admin
+                    )
+                    .fetch_one(&mut *tx)
+                    .await?
+                }
+                None => {
+                    let email_verified_at = if google_email_verified {
+                        Some(Utc::now())
+                    } else {
+                        None
+                    };
+
+                    let new_user = sqlx::query_as!(
+                        User,
+                        r#"
+                        INSERT INTO users (email, full_name, avatar_url, timezone, role, email_verified_at)
+                        VALUES ($1, $2, $3, 'UTC', $4, $5)
+                        RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,
+                                  email_verified_at, role as "role: UserRole", is_premium, premium_until,
+                                  created_at, updated_at
+                        "#,
+                        normalized_email,
+                        claims.name,
+                        claims.picture,
+                        initial_role as UserRole,
+                        email_verified_at
+                    )
+                    .fetch_one(&mut *tx)
+                    .await?;
+
+                    sqlx::query!(
+                        r#"
+                        INSERT INTO auth_identities (user_id, provider, provider_user_id)
+                        VALUES ($1, 'google', $2)
+                        "#,
+                        new_user.id,
+                        claims.sub
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+
+                    new_user
+                }
+            }
         }
     };
 
