@@ -1,4 +1,4 @@
-.PHONY: help db-up db-down db-logs dev dev-mail dev-api dev-api-neon dev-web stop build check clean
+.PHONY: help db-up db-down db-logs dev dev-lan dev-mail dev-api dev-api-neon dev-web stop build check clean
 
 # Default target
 help:
@@ -9,6 +9,7 @@ help:
 	@echo "  make db-down       Stop PostgreSQL container"
 	@echo "  make db-logs       View live PostgreSQL container logs"
 	@echo "  make dev           Start both API and Web servers (console mailer)"
+	@echo "  make dev-lan       Expose API and Web on local Wi-Fi IP for phone testing"
 	@echo "  make dev-mail      Start API (MAILER=resend) and Web servers for real emails"
 	@echo "  make stop          Stop both API and Web servers"
 	@echo "  make dev-api       Run Rust Axum API with local Docker PostgreSQL"
@@ -51,6 +52,52 @@ dev: db-up
 	(cd api && exec cargo run) & \
 	api_pid=$$!; \
 	(cd web && exec pnpm dev) & \
+	web_pid=$$!; \
+	wait
+
+dev-lan:
+	@set -e; \
+	app_env="$$APP_ENV"; \
+	if [ -z "$$app_env" ] && [ -f api/.env ]; then \
+		app_env=$$(grep -E '^APP_ENV=' api/.env | tail -n1 | cut -d'=' -f2- | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//;s/^"//;s/"$$//;s/^'"'"'//;s/'"'"'$$//'); \
+	fi; \
+	if [ -z "$$app_env" ] && [ -f .env ]; then \
+		app_env=$$(grep -E '^APP_ENV=' .env | tail -n1 | cut -d'=' -f2- | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//;s/^"//;s/"$$//;s/^'"'"'//;s/'"'"'$$//'); \
+	fi; \
+	case "$$app_env" in \
+		development|local) ;; \
+		*) echo "Error: make dev-lan refuses to run unless APP_ENV is 'development' or 'local' (got '$${app_env:-unset}')." >&2; exit 1 ;; \
+	esac; \
+	lan_ip=$$(ipconfig getifaddr en0 2>/dev/null || true); \
+	if [ -z "$$lan_ip" ]; then \
+		lan_ip=$$(ipconfig getifaddr en1 2>/dev/null || true); \
+	fi; \
+	if [ -z "$$lan_ip" ]; then \
+		echo "Error: Could not detect Wi-Fi IPv4 address on en0 or en1. Connect to Wi-Fi and retry." >&2; \
+		exit 1; \
+	fi; \
+	docker compose up -d postgres; \
+	echo "========================================================================"; \
+	echo "WARNING: Use trusted Wi-Fi only — API (8080) and Web (3000) will accept LAN traffic."; \
+	echo "NOTE: Google sign-in cannot work on an IP address, so use email sign-in on the phone."; \
+	echo "✓ Phone URL → http://$$lan_ip:3000"; \
+	echo "✓ API URL   → http://$$lan_ip:8080"; \
+	echo "========================================================================"; \
+	set -m; \
+	api_pid=""; web_pid=""; \
+	cleanup() { \
+		trap - INT TERM; \
+		echo ""; \
+		echo "Stopping API and Web servers..."; \
+		if [ -n "$$api_pid" ]; then kill -TERM -$$api_pid 2>/dev/null || kill -TERM $$api_pid 2>/dev/null || true; fi; \
+		if [ -n "$$web_pid" ]; then kill -TERM -$$web_pid 2>/dev/null || kill -TERM $$web_pid 2>/dev/null || true; fi; \
+		wait 2>/dev/null || true; \
+		exit 0; \
+	}; \
+	trap cleanup INT TERM; \
+	(cd api && CORS_ORIGIN="http://$$lan_ip:3000" WEB_BASE_URL="http://$$lan_ip:3000" exec cargo run) & \
+	api_pid=$$!; \
+	(cd web && NEXT_PUBLIC_API_URL="http://$$lan_ip:8080" DEV_LAN_HOST="$$lan_ip" exec pnpm exec next dev -H 0.0.0.0) & \
 	web_pid=$$!; \
 	wait
 
