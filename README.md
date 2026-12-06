@@ -51,6 +51,17 @@ onedegree/
      ```
    - Or run services individually (`make dev-api` and `make dev-web`): API runs on `http://localhost:8080` (`http://localhost:8080/v1`) and Web runs on [http://localhost:3000](http://localhost:3000).
 
+### Test on your phone
+
+1. Connect your laptop and phone to the same **trusted** Wi-Fi network (`docker-compose.yml` keeps PostgreSQL bound to `127.0.0.1:5432`).
+2. Run:
+   ```sh
+   make dev-lan
+   ```
+   Requires `APP_ENV=development` or `APP_ENV=local` and an active Wi-Fi IPv4 on `en0` or `en1` (no `.env` files are modified).
+3. Open the printed `http://<ip>:3000` URL in your phone's browser.
+4. **Google sign-in cannot work on an IP address**, so use email sign-in on your phone.
+
 ---
 
 ## Required Environment Variables

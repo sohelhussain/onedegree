@@ -19,7 +19,15 @@ import {
   UpdateTodoPayload,
 } from "./types";
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/v1";
+export function normalizeApiBaseUrl(raw?: string): string {
+  const cleaned = (raw || "http://localhost:8080/v1").trim().replace(/\/+$/, "");
+  if (!cleaned) {
+    return "http://localhost:8080/v1";
+  }
+  return cleaned.endsWith("/v1") ? cleaned : `${cleaned}/v1`;
+}
+
+const API_BASE_URL = normalizeApiBaseUrl(process.env.NEXT_PUBLIC_API_URL);
 
 let currentAccessToken: string | null = null;
 let refreshPromise: Promise<string | null> | null = null;
