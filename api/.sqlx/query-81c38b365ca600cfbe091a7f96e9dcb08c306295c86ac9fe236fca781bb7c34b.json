@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE daily_actions SET duration_minutes = 100 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "81c38b365ca600cfbe091a7f96e9dcb08c306295c86ac9fe236fca781bb7c34b"
+}

@@ -1,77 +1,322 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, LineChart, RotateCcw, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Lock, RotateCcw, X } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import {
   ApiError,
+  getDailyStatsApi,
+  getGoalsStatsApi,
+  getHeatmapStatsApi,
+  getRadarStatsApi,
   listCoinLedgerApi,
   listGoalsApi,
   listTicksApi,
-  listTodosApi,
   undoTickApi,
   upsertTickApi,
 } from "@/lib/api";
-import type { CoinLedgerEntry, GoalWithActions, TickItem } from "@/lib/types";
-import { CoinIcon } from "@/components/brand/coin-icon";
+import type {
+  ActionItem,
+  CoinLedgerEntry,
+  DailyStatsResponse,
+  GoalsStatsResponse,
+  HeatmapStatsResponse,
+  RadarStatsResponse,
+  TickItem,
+  TickStatus,
+} from "@/lib/types";
+import { addDaysIso, formatIsoLocal, formatPct } from "@/components/progress/date-utils";
+import { FlightHeader } from "@/components/progress/flight-header";
+import {
+  TrajectoryChart,
+  type ChartRangeKey,
+} from "@/components/progress/trajectory-chart";
+import { RadarCard } from "@/components/progress/radar-card";
+import { ConsistencyHeatmap } from "@/components/progress/consistency-heatmap";
 
-function addDaysIso(isoDate: string, days: number): string {
-  const [y, m, d] = isoDate.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + days));
-  return dt.toISOString().slice(0, 10);
+function getLast7Dates(anchorIso?: string): string[] {
+  const base = anchorIso || formatIsoLocal(new Date());
+  const out: string[] = [];
+  for (let i = 6; i >= 0; i--) {
+    out.push(addDaysIso(base, -i));
+  }
+  return out;
+}
+
+interface KeyedResult<T> {
+  key: string;
+  data: T | null;
+  error: string | null;
 }
 
 export default function ProgressPage() {
   const { user, updateCoinBalance } = useAuth();
-  const [goals, setGoals] = useState<GoalWithActions[]>([]);
+  const isPremium = Boolean(user?.has_premium || user?.role === "admin");
+
+  const [refreshNonce, setRefreshNonce] = useState(0);
+
+  // Summary + goal chips
+  const [goalsState, setGoalsState] = useState<KeyedResult<GoalsStatsResponse>>({
+    key: "",
+    data: null,
+    error: null,
+  });
+
+  // Selection state
+  const [selectedGoalChoice, setSelectedGoalChoice] = useState<string | "all" | null>(
+    null
+  );
+  const [range, setRange] = useState<ChartRangeKey>("month");
+  const [allWindowEnd, setAllWindowEnd] = useState<string | null>(null);
+
+  // Trajectory
+  const [dailyState, setDailyState] = useState<KeyedResult<DailyStatsResponse>>({
+    key: "",
+    data: null,
+    error: null,
+  });
+
+  // Radar (premium only)
+  const [radarState, setRadarState] = useState<KeyedResult<RadarStatsResponse>>({
+    key: "",
+    data: null,
+    error: null,
+  });
+
+  // Heatmap
+  const [heatmapYear, setHeatmapYear] = useState<number | "rolling">("rolling");
+  const [heatmapState, setHeatmapState] = useState<KeyedResult<HeatmapStatsResponse>>({
+    key: "",
+    data: null,
+    error: null,
+  });
+
+  // Details drawer (collapsed by default)
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [actions, setActions] = useState<(ActionItem & { goalColor: string })[]>([]);
   const [ticks, setTicks] = useState<TickItem[]>([]);
   const [ledger, setLedger] = useState<CoinLedgerEntry[]>([]);
-  const [dates, setDates] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [detailsLoading, setDetailsLoading] = useState(false);
+  const [detailsLoaded, setDetailsLoaded] = useState(false);
+  const [bannerError, setBannerError] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
-    try {
-      setError(null);
-      const todosToday = await listTodosApi();
-      const today = todosToday.date;
-      const from = addDaysIso(today, -6);
-
-      const dayList: string[] = [];
-      for (let i = -6; i <= 0; i++) {
-        dayList.push(addDaysIso(today, i));
-      }
-      setDates(dayList);
-
-      const [goalsRes, ticksRes, ledgerRes] = await Promise.all([
-        listGoalsApi(false),
-        listTicksApi(from, today),
-        listCoinLedgerApi(50, 0),
-      ]);
-
-      setGoals(goalsRes);
-      setTicks(ticksRes);
-      setLedger(ledgerRes);
-      updateCoinBalance(todosToday.coin_balance);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not load progress");
-    } finally {
-      setLoading(false);
-    }
-  }, [updateCoinBalance]);
+  const userKey = user ? `${user.id}:${isPremium ? "p" : "f"}:${refreshNonce}` : "";
+  const goalsStats = goalsState.data;
+  const goalsLoading = Boolean(userKey && goalsState.key !== userKey);
 
   useEffect(() => {
-    let active = true;
-    async function init() {
-      if (active) {
-        await loadData();
-      }
-    }
-    void init();
+    if (!userKey) return;
+    let cancelled = false;
+    getGoalsStatsApi(30)
+      .then((res) => {
+        if (!cancelled) {
+          setGoalsState({ key: userKey, data: res, error: null });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          const msg = err instanceof ApiError ? err.message : "Failed to load goal stats.";
+          setGoalsState({ key: userKey, data: null, error: msg });
+          setBannerError(msg);
+        }
+      });
     return () => {
-      active = false;
+      cancelled = true;
     };
-  }, [loadData]);
+  }, [userKey]);
+
+  const effectiveGoalId = useMemo<string | "all" | null>(() => {
+    if (!goalsStats || goalsStats.goals.length === 0) return null;
+    if (
+      selectedGoalChoice &&
+      (selectedGoalChoice === "all"
+        ? isPremium
+        : goalsStats.goals.some((g) => g.goal_id === selectedGoalChoice))
+    ) {
+      return selectedGoalChoice;
+    }
+    return isPremium ? "all" : goalsStats.goals[0]?.goal_id ?? null;
+  }, [goalsStats, selectedGoalChoice, isPremium]);
+
+  const dailyParams = useMemo(() => {
+    if (!user || !goalsStats || !effectiveGoalId) return null;
+    if (effectiveGoalId === "all" && !isPremium) return null;
+
+    const anchor = goalsStats.today_date;
+    let to = anchor;
+    let from: string;
+
+    if (range === "week") {
+      from = addDaysIso(anchor, -6);
+    } else if (range === "month") {
+      from = addDaysIso(anchor, -29);
+    } else if (range === "year") {
+      from = addDaysIso(anchor, -364);
+    } else if (isPremium) {
+      const end = allWindowEnd && allWindowEnd <= anchor ? allWindowEnd : anchor;
+      to = end;
+      const earliest = goalsStats.earliest_available ?? addDaysIso(end, -365);
+      const candidate = addDaysIso(end, -365);
+      from = candidate < earliest ? earliest : candidate;
+    } else {
+      from = addDaysIso(anchor, -364);
+    }
+
+    if (!isPremium && goalsStats.earliest_available && from < goalsStats.earliest_available) {
+      from = goalsStats.earliest_available;
+    }
+
+    return {
+      key: `${user.id}:${effectiveGoalId}:${from}:${to}:${refreshNonce}`,
+      from,
+      to,
+      goalId: effectiveGoalId === "all" ? undefined : effectiveGoalId,
+    };
+  }, [user, goalsStats, effectiveGoalId, range, allWindowEnd, isPremium, refreshNonce]);
+
+  const dailyLoading =
+    goalsLoading || Boolean(dailyParams && dailyState.key !== dailyParams.key);
+
+  useEffect(() => {
+    if (!dailyParams) return;
+    let cancelled = false;
+    getDailyStatsApi({
+      from: dailyParams.from,
+      to: dailyParams.to,
+      goal_id: dailyParams.goalId,
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setDailyState({ key: dailyParams.key, data: res, error: null });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setDailyState({
+            key: dailyParams.key,
+            data: null,
+            error:
+              err instanceof ApiError ? err.message : "Failed to load trajectory chart.",
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [dailyParams]);
+
+  // Radar request (premium only; never runs for free users)
+  const radarGoalId = useMemo(() => {
+    if (!isPremium || !goalsStats || goalsStats.goals.length === 0) return null;
+    if (effectiveGoalId && effectiveGoalId !== "all") return effectiveGoalId;
+    return goalsStats.goals[0]?.goal_id ?? null;
+  }, [isPremium, goalsStats, effectiveGoalId]);
+
+  const radarKey =
+    user && isPremium && radarGoalId ? `${user.id}:${radarGoalId}:${refreshNonce}` : "";
+  const radarLoading =
+    (isPremium && goalsLoading) || Boolean(radarKey && radarState.key !== radarKey);
+
+  useEffect(() => {
+    if (!radarKey || !radarGoalId) return;
+    let cancelled = false;
+    getRadarStatsApi(radarGoalId, 30)
+      .then((res) => {
+        if (!cancelled) {
+          setRadarState({ key: radarKey, data: res, error: null });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setRadarState({
+            key: radarKey,
+            data: null,
+            error: err instanceof ApiError ? err.message : "Failed to load radar chart.",
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [radarKey, radarGoalId]);
+
+  const heatmapParams = useMemo(() => {
+    if (!user || !goalsStats) return null;
+    const anchorToday = goalsStats.today_date;
+    let from: string;
+    let to: string;
+    if (heatmapYear === "rolling" || !isPremium) {
+      to = anchorToday;
+      from = addDaysIso(anchorToday, -364);
+    } else {
+      const currentYr = Number(anchorToday.slice(0, 4));
+      from = `${heatmapYear}-01-01`;
+      to = heatmapYear >= currentYr ? anchorToday : `${heatmapYear}-12-31`;
+    }
+    return {
+      key: `${user.id}:${from}:${to}:${refreshNonce}`,
+      from,
+      to,
+    };
+  }, [user, goalsStats, heatmapYear, isPremium, refreshNonce]);
+
+  const heatmapLoading =
+    goalsLoading || Boolean(heatmapParams && heatmapState.key !== heatmapParams.key);
+
+  useEffect(() => {
+    if (!heatmapParams) return;
+    let cancelled = false;
+    getHeatmapStatsApi({ from: heatmapParams.from, to: heatmapParams.to })
+      .then((res) => {
+        if (!cancelled) {
+          setHeatmapState({ key: heatmapParams.key, data: res, error: null });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setHeatmapState({
+            key: heatmapParams.key,
+            data: null,
+            error: err instanceof ApiError ? err.message : "Failed to load heat map.",
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [heatmapParams]);
+
+  const todayIso = goalsStats?.today_date ?? formatIsoLocal(new Date());
+  const dates = useMemo(() => getLast7Dates(todayIso), [todayIso]);
+
+  const loadDetails = useCallback(async () => {
+    setDetailsLoading(true);
+    try {
+      const [goals, tickList, ledgerList] = await Promise.all([
+        listGoalsApi(false),
+        listTicksApi(dates[0], dates[dates.length - 1]),
+        listCoinLedgerApi(30, 0),
+      ]);
+      const flatActions: (ActionItem & { goalColor: string })[] = [];
+      for (const g of goals) {
+        for (const a of g.actions) {
+          if (!a.is_archived) {
+            flatActions.push({ ...a, goalColor: g.color_hex });
+          }
+        }
+      }
+      setActions(flatActions);
+      setTicks(tickList);
+      setLedger(ledgerList);
+      setDetailsLoaded(true);
+    } catch (err) {
+      setBannerError(
+        err instanceof ApiError ? err.message : "Failed to load habit details."
+      );
+    } finally {
+      setDetailsLoading(false);
+    }
+  }, [dates]);
 
   const tickMap = useMemo(() => {
     const map = new Map<string, TickItem>();
@@ -81,171 +326,333 @@ export default function ProgressPage() {
     return map;
   }, [ticks]);
 
-  async function cycleCell(actionId: string, date: string) {
-    const key = `${actionId}:${date}`;
-    const existing = tickMap.get(key);
-    try {
-      setError(null);
-      if (!existing) {
-        const res = await upsertTickApi(actionId, { date, status: "done" });
-        updateCoinBalance(res.coin_balance);
-      } else if (existing.status === "done") {
-        const res = await upsertTickApi(actionId, { date, status: "missed" });
-        updateCoinBalance(res.coin_balance);
-      } else {
-        const res = await undoTickApi(actionId, date);
-        updateCoinBalance(res.coin_balance);
-      }
-      await loadData();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not update tick");
+  function handleToggleDetails() {
+    const next = !detailsOpen;
+    setDetailsOpen(next);
+    if (next && !detailsLoaded && !detailsLoading) {
+      void loadDetails();
     }
   }
 
-  const actions = useMemo(
-    () =>
-      goals.flatMap((g) =>
-        g.actions
-          .filter((a) => !a.is_archived)
-          .map((a) => ({ ...a, goalTitle: g.title, goalColor: g.color_hex }))
-      ),
-    [goals]
+  async function cycleCell(actionId: string, date: string) {
+    const existing = tickMap.get(`${actionId}:${date}`);
+    try {
+      let nextStatus: TickStatus | null = null;
+      if (!existing) nextStatus = "done";
+      else if (existing.status === "done") nextStatus = "missed";
+      else nextStatus = null;
+
+      if (nextStatus) {
+        const updated = await upsertTickApi(actionId, { date, status: nextStatus });
+        updateCoinBalance(updated.coin_balance);
+      } else {
+        const undone = await undoTickApi(actionId, date);
+        updateCoinBalance(undone.coin_balance);
+      }
+
+      await loadDetails();
+      setRefreshNonce((n) => n + 1);
+    } catch (err) {
+      setBannerError(err instanceof ApiError ? err.message : "Failed to update grid tick.");
+    }
+  }
+
+  function handleRangeChange(next: ChartRangeKey) {
+    if (next === "all" && !isPremium) return;
+    setRange(next);
+    if (next === "all" && goalsStats) {
+      setAllWindowEnd(goalsStats.today_date);
+    }
+  }
+
+  function handleStepAllWindow(direction: "earlier" | "later") {
+    if (!goalsStats) return;
+    const currentEnd = allWindowEnd ?? goalsStats.today_date;
+    if (direction === "earlier") {
+      setAllWindowEnd(addDaysIso(currentEnd, -365));
+    } else {
+      const next = addDaysIso(currentEnd, 365);
+      setAllWindowEnd(next > goalsStats.today_date ? goalsStats.today_date : next);
+    }
+  }
+
+  const dailyStats = dailyParams ? dailyState.data : null;
+  const dailyError = dailyParams ? dailyState.error : null;
+  const radarStats = radarKey ? radarState.data : null;
+  const radarError = radarKey ? radarState.error : null;
+  const heatmapStats = heatmapParams ? heatmapState.data : null;
+  const heatmapError = heatmapParams ? heatmapState.error : null;
+
+  const canStepAllEarlier = Boolean(
+    range === "all" &&
+      isPremium &&
+      goalsStats?.earliest_available &&
+      dailyStats &&
+      dailyStats.from > goalsStats.earliest_available
   );
+  const canStepAllLater = Boolean(
+    range === "all" &&
+      isPremium &&
+      goalsStats &&
+      allWindowEnd &&
+      allWindowEnd < goalsStats.today_date
+  );
+
+  const radarGoalName = useMemo(() => {
+    if (!radarGoalId || !goalsStats) return null;
+    return goalsStats.goals.find((g) => g.goal_id === radarGoalId)?.title ?? null;
+  }, [radarGoalId, goalsStats]);
 
   return (
     <div className="space-y-6">
-      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 flex items-center justify-between">
-        <div className="space-y-1">
-          <p className="text-xs uppercase tracking-wider text-[var(--accent-course)] font-semibold flex items-center gap-1.5">
-            <LineChart className="h-3.5 w-3.5" />
-            <span>Last 7 Days</span>
-          </p>
-          <h1 className="text-xl font-bold text-[var(--text-primary)]">Habit Grid &amp; Coin Ledger</h1>
-          <p className="text-xs text-[var(--text-muted)]">
-            Click any cell to cycle: empty → done → missed → undo. Only today awards coins.
-          </p>
-        </div>
-        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/30">
-          <CoinIcon size={18} />
-          <span className="font-game text-sm text-[var(--coin-gold)] tabular-nums">
-            {user?.coin_balance ?? 0}
-          </span>
-        </div>
-      </section>
-
-      {error && (
+      {bannerError && (
         <div
+          className="rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3 text-sm text-red-200 flex items-center justify-between gap-3"
           role="alert"
-          className="rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3 text-sm text-red-200 flex items-center justify-between"
         >
-          <span>{error}</span>
-          <button type="button" onClick={() => setError(null)} aria-label="Dismiss">
+          <span>{bannerError}</span>
+          <button type="button" onClick={() => setBannerError(null)} aria-label="Dismiss">
             <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
-      {/* 7-Day Habit Grid */}
-      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4 overflow-x-auto">
-        <h2 className="text-base font-bold text-[var(--text-primary)]">7-Day Habit Grid</h2>
-        {loading ? (
-          <p className="text-sm text-[var(--text-muted)]">Loading grid...</p>
-        ) : actions.length === 0 ? (
-          <p className="text-sm text-[var(--text-muted)]">
-            Create a goal and daily action on the Goals tab to see your habit grid.
-          </p>
-        ) : (
-          <table className="w-full text-left border-collapse min-w-[520px]">
-            <thead>
-              <tr className="border-b border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
-                <th className="py-2 pr-3 font-medium">Action</th>
-                {dates.map((d) => (
-                  <th key={d} className="py-2 px-1.5 text-center font-medium">
-                    {d.slice(5)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {actions.map((act) => (
-                <tr key={act.id} className="border-b border-[var(--border-subtle)]/50">
-                  <td className="py-2.5 pr-3">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="h-2.5 w-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: act.goalColor }}
-                      />
-                      <span className="text-xs font-medium text-[var(--text-primary)]">
-                        {act.title}
-                      </span>
-                    </div>
-                  </td>
-                  {dates.map((d) => {
-                    const tick = tickMap.get(`${act.id}:${d}`);
-                    const isDone = tick?.status === "done";
-                    const isMissed = tick?.status === "missed";
-                    return (
-                      <td key={d} className="py-2 px-1.5 text-center">
-                        <button
-                          type="button"
-                          onClick={() => void cycleCell(act.id, d)}
-                          aria-label={`${act.title} on ${d}: ${tick?.status ?? "empty"}`}
-                          className={`h-8 w-8 rounded-lg border inline-flex items-center justify-center transition ${
-                            isDone
-                              ? "bg-emerald-500 border-emerald-500 text-slate-950"
-                              : isMissed
-                                ? "bg-amber-500/20 border-amber-400 text-amber-300"
-                                : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-emerald-400"
-                          }`}
-                        >
-                          {isDone ? (
-                            <Check className="h-4 w-4" />
-                          ) : isMissed ? (
-                            <X className="h-4 w-4" />
-                          ) : (
-                            <RotateCcw className="h-3 w-3 opacity-30" />
-                          )}
-                        </button>
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+      {/* 1. Today's Flight + Streak */}
+      <FlightHeader stats={goalsStats} loading={goalsLoading} />
+
+      {/* 2. Goal Chips */}
+      <section aria-label="Filter progress by goal" className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {isPremium ? (
+            <button
+              type="button"
+              onClick={() => setSelectedGoalChoice("all")}
+              data-testid="goal-chip-all"
+              aria-pressed={effectiveGoalId === "all"}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition ${
+                effectiveGoalId === "all"
+                  ? "bg-[var(--accent-course)]/15 border-[var(--accent-course)] text-[var(--text-primary)]"
+                  : "bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              All goals
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled
+              data-testid="goal-chip-all-locked"
+              title="All-goals chart requires Premium"
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold border bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-muted)] opacity-60 cursor-not-allowed inline-flex items-center gap-1.5"
+            >
+              <Lock className="h-3 w-3" aria-hidden="true" />
+              <span>All goals · Premium</span>
+            </button>
+          )}
+
+          {(goalsStats?.goals ?? []).map((goal) => {
+            const active = effectiveGoalId === goal.goal_id;
+            return (
+              <button
+                key={goal.goal_id}
+                type="button"
+                onClick={() => setSelectedGoalChoice(goal.goal_id)}
+                aria-pressed={active}
+                data-testid={`goal-chip-${goal.goal_id}`}
+                className={`px-3.5 py-2 rounded-xl text-xs font-medium border transition inline-flex items-center gap-2 max-w-[260px] ${
+                  active
+                    ? "bg-[var(--accent-course)]/15 border-[var(--accent-course)] text-[var(--text-primary)]"
+                    : "bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span
+                  className="h-2.5 w-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: goal.color || "#10b981" }}
+                  aria-hidden="true"
+                />
+                <span className="truncate">{goal.title}</span>
+                <span className="font-mono tabular-nums text-[11px] opacity-80 shrink-0">
+                  {formatPct(goal.avg_score)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </section>
 
-      {/* Coin Ledger */}
-      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-3">
-        <h2 className="text-base font-bold text-[var(--text-primary)]">Coin Ledger</h2>
-        {ledger.length === 0 ? (
-          <p className="text-sm text-[var(--text-muted)]">No coin transactions yet.</p>
-        ) : (
-          <ul className="space-y-2">
-            {ledger.map((entry) => (
-              <li
-                key={entry.id}
-                className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-3"
-              >
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-[var(--text-primary)] truncate">
-                    {entry.description}
-                  </p>
-                  <p className="text-[11px] text-[var(--text-muted)]">
-                    {entry.ref_type} · {new Date(entry.created_at).toLocaleString()}
-                  </p>
-                </div>
-                <span
-                  className={`font-game text-sm tabular-nums shrink-0 ${
-                    entry.amount >= 0 ? "text-[var(--coin-gold)]" : "text-red-300"
-                  }`}
-                >
-                  {entry.amount >= 0 ? `+${entry.amount}` : entry.amount}
-                </span>
-              </li>
-            ))}
-          </ul>
+      {/* 3. Bklit Area Trajectory Chart */}
+      <TrajectoryChart
+        data={dailyStats}
+        goals={goalsStats?.goals ?? []}
+        selectedGoalId={effectiveGoalId ?? (isPremium ? "all" : goalsStats?.goals[0]?.goal_id ?? "all")}
+        range={range}
+        onRangeChange={handleRangeChange}
+        onStepAllWindow={handleStepAllWindow}
+        canStepAllEarlier={canStepAllEarlier}
+        canStepAllLater={canStepAllLater}
+        isPremium={isPremium}
+        loading={dailyLoading}
+        error={dailyError}
+      />
+
+      {/* 4. Action Radar (Premium) */}
+      <RadarCard
+        isPremium={isPremium}
+        radar={radarStats}
+        loading={radarLoading}
+        error={radarError}
+        goalName={radarGoalName}
+      />
+
+      {/* 5. Consistency Heat Map */}
+      <ConsistencyHeatmap
+        heatmap={heatmapStats}
+        selectedYear={heatmapYear}
+        onSelectYear={(yr) => {
+          if (yr !== "rolling" && !isPremium) return;
+          setHeatmapYear(yr);
+        }}
+        isPremium={isPremium}
+        loading={heatmapLoading}
+        error={heatmapError}
+      />
+
+      {/* 6. Collapsed Details (7-Day Habit Grid & Coin Ledger) */}
+      <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden">
+        <button
+          type="button"
+          onClick={handleToggleDetails}
+          aria-expanded={detailsOpen}
+          data-testid="progress-details-toggle"
+          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-[var(--bg-canvas)]/40 transition"
+        >
+          <div className="space-y-0.5">
+            <h2 className="text-base font-bold text-[var(--text-primary)]">
+              Details
+            </h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              Habit Grid &amp; Coin Ledger
+            </p>
+          </div>
+          {detailsOpen ? (
+            <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
+          )}
+        </button>
+
+        {detailsOpen && (
+          <div className="border-t border-[var(--border-subtle)] p-5 space-y-6">
+            {/* 7-Day Habit Grid */}
+            <div className="space-y-4 overflow-x-auto">
+              <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                7-Day Habit Grid
+              </h3>
+              {detailsLoading ? (
+                <p className="text-sm text-[var(--text-muted)]">Loading grid...</p>
+              ) : actions.length === 0 ? (
+                <p className="text-sm text-[var(--text-muted)]">
+                  Create a goal and daily action on the Goals tab to see your habit grid.
+                </p>
+              ) : (
+                <table className="w-full text-left border-collapse min-w-[520px]">
+                  <thead>
+                    <tr className="border-b border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
+                      <th className="py-2 pr-3 font-medium">Action</th>
+                      {dates.map((d) => (
+                        <th key={d} className="py-2 px-1.5 text-center font-medium">
+                          {d.slice(5)}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {actions.map((act) => (
+                      <tr key={act.id} className="border-b border-[var(--border-subtle)]/50">
+                        <td className="py-2.5 pr-3">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="h-2.5 w-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: act.goalColor }}
+                            />
+                            <span className="text-xs font-medium text-[var(--text-primary)]">
+                              {act.title}
+                            </span>
+                          </div>
+                        </td>
+                        {dates.map((d) => {
+                          const tick = tickMap.get(`${act.id}:${d}`);
+                          const isDone = tick?.status === "done";
+                          const isMissed = tick?.status === "missed";
+                          return (
+                            <td key={d} className="py-2 px-1.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => void cycleCell(act.id, d)}
+                                aria-label={`${act.title} on ${d}: ${tick?.status ?? "empty"}`}
+                                className={`h-8 w-8 rounded-lg border inline-flex items-center justify-center transition ${
+                                  isDone
+                                    ? "bg-emerald-500 border-emerald-500 text-slate-950"
+                                    : isMissed
+                                      ? "bg-amber-500/20 border-amber-400 text-amber-300"
+                                      : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-emerald-400"
+                                }`}
+                              >
+                                {isDone ? (
+                                  <Check className="h-4 w-4" />
+                                ) : isMissed ? (
+                                  <X className="h-4 w-4" />
+                                ) : (
+                                  <RotateCcw className="h-3 w-3 opacity-30" />
+                                )}
+                              </button>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            {/* Coin Ledger */}
+            <div className="space-y-3">
+              <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                Coin Ledger
+              </h3>
+              {ledger.length === 0 ? (
+                <p className="text-sm text-[var(--text-muted)]">
+                  No coin transactions yet.
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {ledger.map((entry) => (
+                    <li
+                      key={entry.id}
+                      className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-[var(--text-primary)] truncate">
+                          {entry.description}
+                        </p>
+                        <p className="text-[11px] text-[var(--text-muted)]">
+                          {entry.ref_type} · {new Date(entry.created_at).toLocaleString()}
+                        </p>
+                      </div>
+                      <span
+                        className={`font-game text-sm tabular-nums shrink-0 ${
+                          entry.amount >= 0 ? "text-[var(--coin-gold)]" : "text-red-300"
+                        }`}
+                      >
+                        {entry.amount >= 0 ? `+${entry.amount}` : entry.amount}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
         )}
       </section>
     </div>

@@ -259,6 +259,10 @@ onedegree/
    - Backdated ticks earn 0 coins. Only ticks for today award coins.
    - Un-ticking a habit writes a `'habit_reversal'` entry with negative coins to `coin_transactions`.
    - First 3 completed to-dos per calendar day earn coins; subsequent earn 0.
+7. **Progress Statistics & History Gating (`/v1/stats/*`)**:
+   - **Daily Score**: `done_minutes / planned_minutes` across actions active on that local calendar day (`created_at <= day` and not archived on or before `day`); `NULL` when `planned_minutes = 0`. Current `daily_actions.duration_minutes` applies retroactively (snapshots tracked separately).
+   - **Streak Rule**: a day qualifies when `done_minutes >= 50%` of `planned_minutes`; a day with `planned_minutes = 0` is a rest day (neither increments nor breaks the streak), and an incomplete today does not break yesterday's active streak.
+   - **Plan Limits**: single requests are capped at 366 days; Free users are server-clamped to a rolling 365-day window (`history_limited: true`, `earliest_available`) and receive HTTP `403 PREMIUM_REQUIRED` with no stats payload on All-goals `/v1/stats/daily` (omitted `goal_id`) and `/v1/stats/radar`. Premium & Admin (`has_premium`) unlock full account history, multi-goal trajectory, action radar (requiring ≥ 3 active actions), and past heatmap years.
 
 ---
 
@@ -278,4 +282,8 @@ onedegree/
 | `GET` | `/v1/me` | Fetch authenticated user profile, role & has_premium | Yes |
 | `PATCH` | `/v1/me` | Update user timezone, full_name, avatar_url | Yes |
 | `GET` | `/v1/home` | Get today's planned and completed minutes summary | Yes |
+| `GET` | `/v1/stats/daily` | Daily scores & 7-day moving average (`goal_id` required for Free; All-goals for Premium) | Yes |
+| `GET` | `/v1/stats/goals` | Goal chips 30-day averages, today score & current/longest streak | Yes |
+| `GET` | `/v1/stats/radar` | Per-action 30-day completion rates & weakest action (Premium) | Yes |
+| `GET` | `/v1/stats/heatmap` | All-goals daily intensity levels (`0..4`; clamped to 365d for Free) | Yes |
 | `GET` | `/v1/swagger-ui` | Interactive OpenAPI documentation | No |

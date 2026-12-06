@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO action_logs (user_id, action_id, log_date, status, coins_earned)\n        VALUES ($1, $2, $3, $4, 10)\n        ON CONFLICT (action_id, log_date) DO UPDATE SET status = EXCLUDED.status\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Date",
+        "Varchar"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e9207143778783c252e791cde2564886a902d9cf9e7a71b1df981b653704c578"
+}
