@@ -88,6 +88,10 @@ impl Modify for SecurityAddon {
         routes::todos::update_todo,
         routes::todos::complete_todo,
         routes::todos::delete_todo,
+        routes::stats::get_daily_stats,
+        routes::stats::get_goals_stats,
+        routes::stats::get_radar_stats,
+        routes::stats::get_heatmap_stats,
     ),
     components(
         schemas(
@@ -115,6 +119,15 @@ impl Modify for SecurityAddon {
             models::CompleteTodoResponse,
             models::CreateTodoRequest,
             models::UpdateTodoRequest,
+            models::DailyStatPoint,
+            models::GoalDailySeries,
+            models::DailyStatsResponse,
+            models::GoalStatSummary,
+            models::GoalsStatsResponse,
+            models::RadarActionStat,
+            models::RadarStatsResponse,
+            models::HeatmapDay,
+            models::HeatmapStatsResponse,
             routes::auth::GoogleAuthRequest,
             routes::auth::RegisterRequest,
             routes::auth::LoginRequest,
@@ -130,7 +143,8 @@ impl Modify for SecurityAddon {
         (name = "Health", description = "Service health check endpoint"),
         (name = "Auth", description = "Authentication and credential lifecycle"),
         (name = "User", description = "User profile and settings"),
-        (name = "Habits", description = "Habit tracking and daily summaries")
+        (name = "Habits", description = "Habit tracking and daily summaries"),
+        (name = "Stats", description = "Progress statistics and history charts")
     ),
     info(
         title = "1degree API",
@@ -247,6 +261,10 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
             "/v1/todos/{id}/complete",
             post(routes::todos::complete_todo),
         )
+        .route("/v1/stats/daily", get(routes::stats::get_daily_stats))
+        .route("/v1/stats/goals", get(routes::stats::get_goals_stats))
+        .route("/v1/stats/radar", get(routes::stats::get_radar_stats))
+        .route("/v1/stats/heatmap", get(routes::stats::get_heatmap_stats))
         .merge(SwaggerUi::new("/v1/swagger-ui").url("/v1/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(Extension(app_state))
         .layer(TraceLayer::new_for_http())
