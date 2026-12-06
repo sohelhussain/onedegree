@@ -399,3 +399,100 @@ pub struct UpdateTodoRequest {
     pub duration_minutes: Option<i32>,
     pub is_loop: Option<bool>,
 }
+
+// --- Stats DTOs ---
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct DailyStatPoint {
+    pub date: chrono::NaiveDate,
+    pub planned_minutes: i32,
+    pub done_minutes: i32,
+    pub score: Option<f64>,
+    pub moving_avg_7d: Option<f64>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct GoalDailySeries {
+    pub goal_id: uuid::Uuid,
+    pub goal_title: String,
+    pub goal_color: String,
+    pub days: Vec<DailyStatPoint>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct DailyStatsResponse {
+    pub from: chrono::NaiveDate,
+    pub to: chrono::NaiveDate,
+    pub timezone: String,
+    pub goal_id: Option<uuid::Uuid>,
+    pub history_limited: bool,
+    pub earliest_available: Option<chrono::NaiveDate>,
+    pub days: Vec<DailyStatPoint>,
+    pub goals: Vec<GoalDailySeries>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct GoalStatSummary {
+    pub goal_id: uuid::Uuid,
+    pub title: String,
+    pub color: String,
+    pub avg_score: Option<f64>,
+    pub planned_minutes: i32,
+    pub done_minutes: i32,
+    pub active_days: i32,
+    pub streak: i32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct GoalsStatsResponse {
+    pub window_days: i32,
+    pub history_limited: bool,
+    pub earliest_available: Option<chrono::NaiveDate>,
+    pub today_date: chrono::NaiveDate,
+    pub today_planned_minutes: i32,
+    pub today_done_minutes: i32,
+    pub today_score: Option<f64>,
+    pub current_streak: i32,
+    pub longest_streak: i32,
+    pub goals: Vec<GoalStatSummary>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct RadarActionStat {
+    pub action_id: uuid::Uuid,
+    pub title: String,
+    pub days_active: i32,
+    pub days_done: i32,
+    pub rate: f64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct RadarStatsResponse {
+    pub goal_id: uuid::Uuid,
+    pub goal_title: String,
+    pub goal_color: String,
+    pub days: i32,
+    pub minimum_actions: i32,
+    pub sufficient_actions: bool,
+    pub weakest_action: Option<RadarActionStat>,
+    pub actions: Vec<RadarActionStat>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct HeatmapDay {
+    pub date: chrono::NaiveDate,
+    pub planned_minutes: i32,
+    pub done_minutes: i32,
+    pub score: Option<f64>,
+    pub level: i32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct HeatmapStatsResponse {
+    pub from: chrono::NaiveDate,
+    pub to: chrono::NaiveDate,
+    pub timezone: String,
+    pub history_limited: bool,
+    pub earliest_available: Option<chrono::NaiveDate>,
+    pub days: Vec<HeatmapDay>,
+}
