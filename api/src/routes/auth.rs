@@ -167,6 +167,8 @@ fn build_cookie_header(token: &str, max_age: i64) -> String {
     )
 }
 
+const GENERIC_GOOGLE_LINK_ERROR: &str = "This Google account cannot be used to sign in.";
+
 #[utoipa::path(
     post,
     path = "/v1/auth/google",
@@ -263,10 +265,10 @@ pub async fn google_auth(
             .await?
         }
         None => {
-            let existing_by_email: Option<uuid::Uuid> = if let Some(ref em) = normalized_email {
-                sqlx::query_scalar!(
+            let existing_by_email = if let Some(ref em) = normalized_email {
+                sqlx::query!(
                     r#"
-                    SELECT id
+                    SELECT id, email_verified_at
                     FROM users
                     WHERE LOWER(email) = $1
                     LIMIT 1
@@ -281,11 +283,9 @@ pub async fn google_auth(
             };
 
             match existing_by_email {
-                Some(existing_uid) => {
+                Some(existing_row) => {
                     if !google_email_verified {
-                        return Err(ApiError::Forbidden(
-                            "An account with this email already exists. Verify your Google email or sign in with email and password.".into(),
-                        ));
+                        return Err(ApiError::Forbidden(GENERIC_GOOGLE_LINK_ERROR.into()));
                     }
 
                     let existing_google_sub: Option<String> = sqlx::query_scalar!(
@@ -295,15 +295,13 @@ pub async fn google_auth(
                         WHERE user_id = $1 AND provider = 'google'
                         LIMIT 1
                         "#,
-                        existing_uid
+                        existing_row.id
                     )
                     .fetch_optional(&mut *tx)
                     .await?;
 
                     if existing_google_sub.is_some() {
-                        return Err(ApiError::Forbidden(
-                            "This email is already linked to a different Google account.".into(),
-                        ));
+                        return Err(ApiError::Forbidden(GENERIC_GOOGLE_LINK_ERROR.into()));
                     }
 
                     sqlx::query!(
@@ -311,33 +309,83 @@ pub async fn google_auth(
                         INSERT INTO auth_identities (user_id, provider, provider_user_id)
                         VALUES ($1, 'google', $2)
                         "#,
-                        existing_uid,
+                        existing_row.id,
                         claims.sub
                     )
                     .execute(&mut *tx)
                     .await?;
 
-                    sqlx::query_as!(
-                        User,
-                        r#"
-                        UPDATE users
-                        SET email_verified_at = COALESCE(email_verified_at, now()),
-                            full_name = COALESCE(full_name, $2),
-                            avatar_url = COALESCE(avatar_url, $3),
-                            role = CASE WHEN $4 THEN 'admin'::user_role ELSE role END,
-                            updated_at = now()
-                        WHERE id = $1
-                        RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,
-                                  email_verified_at, role as "role: UserRole", is_premium, premium_until,
-                                  created_at, updated_at
-                        "#,
-                        existing_uid,
-                        claims.name,
-                        claims.picture,
-                        initial_role == UserRole::Admin
-                    )
-                    .fetch_one(&mut *tx)
-                    .await?
+                    let linked_user = if existing_row.email_verified_at.is_none() {
+                        // Pre-hijack defense: linking to an unverified local user invalidates any
+                        // previously set password, sessions, and unused verification/reset tokens.
+                        sqlx::query!(
+                            "UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = $1 AND revoked = FALSE",
+                            existing_row.id
+                        )
+                        .execute(&mut *tx)
+                        .await?;
+
+                        sqlx::query!(
+                            "DELETE FROM email_verification_tokens WHERE user_id = $1 AND used_at IS NULL",
+                            existing_row.id
+                        )
+                        .execute(&mut *tx)
+                        .await?;
+
+                        sqlx::query!(
+                            "DELETE FROM password_reset_tokens WHERE user_id = $1 AND used_at IS NULL",
+                            existing_row.id
+                        )
+                        .execute(&mut *tx)
+                        .await?;
+
+                        sqlx::query_as!(
+                            User,
+                            r#"
+                            UPDATE users
+                            SET password_hash = NULL,
+                                email_verified_at = now(),
+                                full_name = COALESCE(full_name, $2),
+                                avatar_url = COALESCE(avatar_url, $3),
+                                role = CASE WHEN $4 THEN 'admin'::user_role ELSE role END,
+                                updated_at = now()
+                            WHERE id = $1
+                            RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,
+                                      email_verified_at, role as "role: UserRole", is_premium, premium_until,
+                                      created_at, updated_at
+                            "#,
+                            existing_row.id,
+                            claims.name,
+                            claims.picture,
+                            initial_role == UserRole::Admin
+                        )
+                        .fetch_one(&mut *tx)
+                        .await?
+                    } else {
+                        sqlx::query_as!(
+                            User,
+                            r#"
+                            UPDATE users
+                            SET full_name = COALESCE(full_name, $2),
+                                avatar_url = COALESCE(avatar_url, $3),
+                                role = CASE WHEN $4 THEN 'admin'::user_role ELSE role END,
+                                updated_at = now()
+                            WHERE id = $1
+                            RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,
+                                      email_verified_at, role as "role: UserRole", is_premium, premium_until,
+                                      created_at, updated_at
+                            "#,
+                            existing_row.id,
+                            claims.name,
+                            claims.picture,
+                            initial_role == UserRole::Admin
+                        )
+                        .fetch_one(&mut *tx)
+                        .await?
+                    };
+
+                    tracing::info!(user_id = %existing_row.id, "linked");
+                    linked_user
                 }
                 None => {
                     let email_verified_at = if google_email_verified {

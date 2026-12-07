@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO users (email, password_hash, full_name, timezone, role, email_verified_at)\n        VALUES ($1, $2, 'Verified Pilot', 'UTC', 'user', now())\n        RETURNING id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Varchar",
+        "Varchar"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b01bcf1c4d162d6518e17a201dc8602e4358737a6b333bf41c3b8bc40974a15c"
+}

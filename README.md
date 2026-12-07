@@ -65,7 +65,8 @@ onedegree/
 - `JWT_SECRET`: Secret key used for signing JWT tokens (min 32 bytes).
 - `JWT_ACCESS_EXPIRATION_SECS`: Expiration window for access tokens (e.g. `900` for 15m).
 - `JWT_REFRESH_EXPIRATION_SECS`: Expiration window for refresh tokens (e.g. `2592000` for 30d).
-- `ADMIN_EMAILS`: Comma-separated list of administrative email addresses (defaults to empty when unset in `development`/`local`/`test`; required to be set in `staging`/`production`, explicit empty value allowed).
+- `ADMIN_EMAILS`: Comma-separated list of administrative email addresses (matched case-insensitively only upon verified email; defaults to empty when unset in `development`/`local`/`test`; required to be set in `staging`/`production`, explicit empty value allowed).
+- Google account linking: Google may link to an existing account only when Google reports `email_verified=true`; an unverified local account loses its password when linked.
 - `GOOGLE_CLIENT_ID`: Google OAuth client ID for token verification.
 
 ### Frontend (`web/.env.local`)
