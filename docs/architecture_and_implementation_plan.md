@@ -235,6 +235,7 @@ onedegree/
    - If an email already belongs to an account, `POST /v1/auth/register` returns the generic `201` response without storing an unverified `users` row and dispatches a rate-limited existing-account notice email; unverified sign-ups live only in `pending_registrations` until verified.
    - Same error message for wrong email and wrong password (`"Invalid email or password"`, HTTP `401`), with dummy Argon2 timing parity when an account does not exist.
    - **Verified Email Requirement**: `POST /v1/auth/login` requires verified email. A valid email/password for an active unverified sign-up in `pending_registrations` returns HTTP `403` with error code `EMAIL_NOT_VERIFIED`, issues no tokens, and sets no cookie. Google sign-ins count as verified when Google's `email_verified` claim is `true` (and clear any matching `pending_registrations` row).
+   - **Account Linking Policy**: Google may link to an existing account only when Google reports `email_verified=true`; an unverified local account loses its password when linked (and its refresh tokens are revoked and unused verification/reset tokens deleted), while an already-verified local account keeps its password and existing sessions.
    - Password hashes are **never logged or returned** in any API response.
    - Login, registration, and verification-resend requests are **rate limited** via in-memory sliding window limiter.
 2. **Email Verification, Resend & Password Reset**:

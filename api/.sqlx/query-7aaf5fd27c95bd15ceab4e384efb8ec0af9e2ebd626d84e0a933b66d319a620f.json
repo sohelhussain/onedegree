@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                INSERT INTO users (email, full_name, avatar_url, timezone, role, email_verified_at)\n                VALUES ($1, $2, $3, 'UTC', $4, $5)\n                RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,\n                          email_verified_at, role as \"role: UserRole\", is_premium, premium_until,\n                          created_at, updated_at\n                ",
+  "query": "\n                            UPDATE users\n                            SET password_hash = NULL,\n                                email_verified_at = now(),\n                                full_name = COALESCE(full_name, $2),\n                                avatar_url = COALESCE(avatar_url, $3),\n                                role = CASE WHEN $4 THEN 'admin'::user_role ELSE role END,\n                                updated_at = now()\n                            WHERE id = $1\n                            RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,\n                                      email_verified_at, role as \"role: UserRole\", is_premium, premium_until,\n                                      created_at, updated_at\n                            ",
   "describe": {
     "columns": [
       {
@@ -82,22 +82,10 @@
     ],
     "parameters": {
       "Left": [
-        "Varchar",
+        "Uuid",
         "Varchar",
         "Text",
-        {
-          "Custom": {
-            "name": "user_role",
-            "kind": {
-              "Enum": [
-                "user",
-                "subadmin",
-                "admin"
-              ]
-            }
-          }
-        },
-        "Timestamptz"
+        "Bool"
       ]
     },
     "nullable": [
@@ -116,5 +104,5 @@
       false
     ]
   },
-  "hash": "c6d7c84911db60af1566397fce870a0e4c3cb37fd493b1d325614c83bc429397"
+  "hash": "7aaf5fd27c95bd15ceab4e384efb8ec0af9e2ebd626d84e0a933b66d319a620f"
 }

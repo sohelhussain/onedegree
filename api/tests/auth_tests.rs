@@ -2581,3 +2581,618 @@ async fn test_daily_cap_5_and_24h_reset_plus_google_clears_pending() {
     .unwrap();
     assert_eq!(mailer.sent_verification.lock().await.len(), 6);
 }
+
+const GOOGLE_TEST_RSA_N_B64: &str = "qZuuEO-RGc3V6tmvuf5gCYVcJ27K6LTccbJLuDDtdrB128ZS33tUkZOHJ7fmJc0Rev-qgrPxr5nNEipRzcEG-vicxtWrqTWfoLnjFnOKmXAdvwraJ10lY7EtdX2CI8DkzEROHl57IvZPUb80GBo_kMueR5BXPPbhgQp33fBkU13ItjYSQ0ccEsFBNvIb4G7bsIPsxvW9Y0TEHjHSjKk1B_ioCNEHiYO0spQ5l8qEKtwf9Rql9bnFyhWHnBSAdCnBF-8sXdbXrNcRO4gl268b9eP4JRWa6DHqUgygF2mOAXKccJeKX_WnrPyiQTwL0YdkKIOAvBehC3aeA-PDa5AMUw";
+const GOOGLE_TEST_RSA_E_B64: &str = "AQAB";
+const GOOGLE_TEST_RSA_PRIVATE_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCpm64Q75EZzdXq\n2a+5/mAJhVwnbsrotNxxsku4MO12sHXbxlLfe1SRk4cnt+YlzRF6/6qCs/Gvmc0S\nKlHNwQb6+JzG1aupNZ+gueMWc4qZcB2/CtonXSVjsS11fYIjwOTMRE4eXnsi9k9R\nvzQYGj+Qy55HkFc89uGBCnfd8GRTXci2NhJDRxwSwUE28hvgbtuwg+zG9b1jRMQe\nMdKMqTUH+KgI0QeJg7SylDmXyoQq3B/1GqX1ucXKFYecFIB0KcEX7yxd1tes1xE7\niCXbrxv14/glFZroMepSDKAXaY4Bcpxwl4pf9aes/KJBPAvRh2Qog4C8F6ELdp4D\n48NrkAxTAgMBAAECggEAUlHRt72W5vfNAloanML2WNil5Cu1hyG1NufLMYBp2OgH\npB5LfdWNs8RvXls29JTmDZVGbH6q6MhUzKLGpn8wBKKi8Symzw9MRUXDjtOQay2L\n+nvpax6d9Zd6kWJTxkeqpOvoIHxJ9qumzu3m+mXPAVeaoHBRrzDCPY/Xotw4zW7W\nHeHaW2URA+VzW6DSZVN03sJD8tbVcmo2feK9kBtuJZSEsTKD6RCHQMFtpxx7rXFk\n3hTWKbgEW2NFkoLIpsv3Dkco9bWQ1T+FgDLaC2aXsOwszrqq0KrDC6JiwXdcPKpj\n9c6Ju6iJPYWS6DMfrtYuj9iKGNodQtGI4kevlQakkQKBgQDf92ybweThuc/ZEQ9o\ntTvkCK0hPvI+fA4pDIHV7rvw8Gz060W3Lu9XUkmT9GlTKY8rDNrKTXCAvWTZK/vS\nqzUvSF+wTZvU9srwKJGsluUzd3DbUqmxdxjOGlxY0xzToCNs8pyOb1EPrhAALgNH\nMuL8Zexsy9Lz9oAUA7b4/ttrowKBgQDB3enZz0hRTRSNFZtP/nsMmF+Xjzfwc+TX\nV0tM94sNXUgd9xF63Av8bwjMNW23UDyGGrW0kB7CO0F7+T8OIgcHeyQ9rdqETNS1\nIV282/K9Y0rON2C9nOIs/7ClPQPj+hIK6FhOaXfFMqW5r6ps1rTw6qxXconEx74Y\nfapW0rjnkQKBgCj/pR0aMGj118uXqOd1DcKfp/nHCRdRJFJ1XKsp6bOgf4GSNA/l\ngqDMinWQL1uu5uttjfusk2StxvFOcOnOt4yxRfsDKfyhNOMjug8LDGgQfFNZ3YCE\nGcFY6ADGnKdM0E9YVjpovEEPjxRJWAZHlW+4xL/hy/sm66k+SNdp6AbbAoGALu2A\nxfCfGM8Hwn8QcXSwZIQd35oTeGkVY+sFl0P0rO9/nYFJAexyGlDmWEg2nsEVZYDh\nqyuXxnyBhXj4AnvKJ81vIF8NHila8913y1eSkrWOTgyppjxro2jhYZ47atwFsg48\nEf8Ftv5jj2cuYdo3QnoL7b8UCkYvhc4lhY7Mo4ECgYAnYP23p91VcPfZribEI5FT\n6JJys7r1eqU7TkAbb4jizb0JPlCRJAld62i5qu01lJLLz3XbK7Bly8tFOZn1UFLi\nLQpYUhHNuuX9QAkFUGXIHI6kGKcc6Dgrz9hDeb11oEGwoWg0d+26PmvOMKKXENwT\nV/p2bEExzTXN82YC1dRMyg==\n-----END PRIVATE KEY-----";
+
+async fn setup_google_link_harness(
+    admin_emails: &str,
+) -> (
+    Router,
+    sqlx::PgPool,
+    String,
+    EncodingKey,
+    Header,
+    tokio::task::JoinHandle<()>,
+) {
+    async fn jwks_handler() -> Json<Value> {
+        Json(json!({
+            "keys": [{
+                "kid": "test-kid-link",
+                "kty": "RSA",
+                "alg": "RS256",
+                "n": GOOGLE_TEST_RSA_N_B64,
+                "e": GOOGLE_TEST_RSA_E_B64
+            }]
+        }))
+    }
+
+    let jwks_app = Router::new().route("/certs", get(jwks_handler));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let jwks_server = tokio::spawn(async move {
+        axum::serve(listener, jwks_app).await.unwrap();
+    });
+
+    let jwks_url = format!("http://{}/certs", addr);
+    let db_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/onedegree".to_string());
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await
+        .unwrap();
+
+    let client_id = "test-google-client.apps.googleusercontent.com";
+    let env_map = HashMap::from([
+        ("APP_ENV", "test"),
+        ("DATABASE_URL", db_url.as_str()),
+        ("CORS_ORIGIN", "http://localhost:3000"),
+        ("ADMIN_EMAILS", admin_emails),
+        ("GOOGLE_CLIENT_ID", client_id),
+        ("GOOGLE_JWKS_URL", jwks_url.as_str()),
+    ]);
+    let config = Config::try_from_lookup(|k| env_map.get(k).map(|v| (*v).to_string())).unwrap();
+
+    let state = Arc::new(AppState {
+        pool: pool.clone(),
+        config: config.clone(),
+        google_verifier: GoogleVerifier::with_jwks_url(
+            config.google_client_id.clone(),
+            config.google_jwks_url.clone(),
+        ),
+        mailer: Arc::new(ConsoleMailer::default()),
+        rate_limiter: RateLimiter::new(),
+    });
+    let app = create_router(state);
+
+    let enc_key = EncodingKey::from_rsa_pem(GOOGLE_TEST_RSA_PRIVATE_PEM.as_bytes()).unwrap();
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("test-kid-link".to_string());
+    (
+        app,
+        pool,
+        config.google_client_id,
+        enc_key,
+        header,
+        jwks_server,
+    )
+}
+
+#[tokio::test]
+async fn test_google_auth_links_verified_account_keeps_password_sessions_and_preserves_id() {
+    let admin_email_lower = format!("admin_verified_link_{}@example.test", Uuid::new_v4());
+    let admin_email_mixed = admin_email_lower.to_uppercase();
+    let (app, pool, client_id, enc_key, header, jwks_server) =
+        setup_google_link_harness(&admin_email_mixed).await;
+
+    let pw = "VerifiedLocalPass123!";
+    let pw_hash = api::auth::password::hash_password(pw).unwrap();
+    let user_id = sqlx::query_scalar!(
+        r#"
+        INSERT INTO users (email, password_hash, full_name, timezone, role, email_verified_at)
+        VALUES ($1, $2, 'Verified Pilot', 'UTC', 'user', now())
+        RETURNING id
+        "#,
+        admin_email_lower,
+        pw_hash
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let active_refresh_id = sqlx::query_scalar!(
+        "INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '7 days') RETURNING id",
+        user_id,
+        jwt::hash_refresh_token(&format!("active_rt_{}", Uuid::new_v4()))
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let now_ts = Utc::now().timestamp() as usize;
+    let google_sub = format!("sub_verified_{}", Uuid::new_v4());
+    let token = encode(
+        &header,
+        &GoogleIdTokenPayload {
+            iss: "https://accounts.google.com".into(),
+            aud: client_id,
+            sub: google_sub,
+            exp: now_ts + 300,
+            email: Some(format!("  {}  ", admin_email_mixed)),
+            email_verified: Some(true),
+            name: Some("Google Display Name".into()),
+            picture: Some("https://lh3.googleusercontent.com/a/verified".into()),
+        },
+        &enc_key,
+    )
+    .unwrap();
+
+    // First Google sign-in links cleanly, preserves user id & profile name, upgrades admin role case-insensitively
+    let res1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/google")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "id_token": token })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res1.status(), StatusCode::OK);
+    let body1: Value =
+        serde_json::from_slice(&res1.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body1["user"]["id"], user_id.to_string());
+    assert_eq!(body1["user"]["role"], "admin");
+    assert_eq!(body1["user"]["full_name"], "Verified Pilot");
+
+    // Password & existing active refresh token remain intact for an already-verified local account
+    let row = sqlx::query!("SELECT password_hash FROM users WHERE id = $1", user_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(row.password_hash.is_some());
+
+    let rt_revoked: bool = sqlx::query_scalar!(
+        "SELECT revoked FROM refresh_tokens WHERE id = $1",
+        active_refresh_id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!rt_revoked);
+
+    // Email/password login still works
+    let res_pw = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "email": admin_email_lower, "password": pw }))
+                        .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_pw.status(), StatusCode::OK);
+
+    // Repeating same Google sign-in leaves strictly 1 identity row
+    let res2 = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/google")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "id_token": token })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res2.status(), StatusCode::OK);
+
+    let identity_count: i64 = sqlx::query_scalar!(
+        "SELECT COUNT(*)::BIGINT FROM auth_identities WHERE user_id = $1 AND provider = 'google'",
+        user_id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .unwrap_or(0);
+    assert_eq!(identity_count, 1);
+
+    sqlx::query!("DELETE FROM users WHERE id = $1", user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    jwks_server.abort();
+}
+
+#[tokio::test]
+async fn test_google_auth_links_unverified_account_clears_password_revokes_sessions_and_deletes_tokens()
+ {
+    let email = format!("unverified_prehijack_{}@example.test", Uuid::new_v4());
+    let (app, pool, client_id, enc_key, header, jwks_server) =
+        setup_google_link_harness(&email.to_uppercase()).await;
+
+    let old_pw = "PreHijackPass123!";
+    let pw_hash = api::auth::password::hash_password(old_pw).unwrap();
+    let user_id = sqlx::query_scalar!(
+        r#"
+        INSERT INTO users (email, password_hash, timezone, role, email_verified_at)
+        VALUES ($1, $2, 'UTC', 'user', NULL)
+        RETURNING id
+        "#,
+        email,
+        pw_hash
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let prior_rt_id = sqlx::query_scalar!(
+        "INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '7 days') RETURNING id",
+        user_id,
+        jwt::hash_refresh_token(&format!("unverified_rt_{}", Uuid::new_v4()))
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query!(
+        "INSERT INTO email_verification_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '1 day')",
+        user_id,
+        jwt::hash_refresh_token(&format!("evt_{}", Uuid::new_v4()))
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query!(
+        "INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '1 hour')",
+        user_id,
+        jwt::hash_refresh_token(&format!("prt_{}", Uuid::new_v4()))
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let now_ts = Utc::now().timestamp() as usize;
+    let token = encode(
+        &header,
+        &GoogleIdTokenPayload {
+            iss: "https://accounts.google.com".into(),
+            aud: client_id,
+            sub: format!("sub_unverified_local_{}", Uuid::new_v4()),
+            exp: now_ts + 300,
+            email: Some(email.clone()),
+            email_verified: Some(true),
+            name: Some("Google Owner".into()),
+            picture: None,
+        },
+        &enc_key,
+    )
+    .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/google")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "id_token": token })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["user"]["id"], user_id.to_string());
+    assert_eq!(body["user"]["role"], "admin");
+    assert_eq!(body["user"]["email_verified"], true);
+
+    // Pre-hijack defense: password cleared, old session revoked, unused verification/reset tokens deleted
+    let u_row = sqlx::query!(
+        "SELECT password_hash, email_verified_at FROM users WHERE id = $1",
+        user_id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(u_row.password_hash.is_none());
+    assert!(u_row.email_verified_at.is_some());
+
+    let old_rt_revoked: bool = sqlx::query_scalar!(
+        "SELECT revoked FROM refresh_tokens WHERE id = $1",
+        prior_rt_id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(old_rt_revoked);
+
+    let unused_ev_count: i64 = sqlx::query_scalar!(
+        "SELECT COUNT(*)::BIGINT FROM email_verification_tokens WHERE user_id = $1 AND used_at IS NULL",
+        user_id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .unwrap_or(0);
+    assert_eq!(unused_ev_count, 0);
+
+    let unused_pr_count: i64 = sqlx::query_scalar!(
+        "SELECT COUNT(*)::BIGINT FROM password_reset_tokens WHERE user_id = $1 AND used_at IS NULL",
+        user_id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .unwrap_or(0);
+    assert_eq!(unused_pr_count, 0);
+
+    // Prior password cannot log in
+    let res_old_pw = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "email": email, "password": old_pw })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_old_pw.status(), StatusCode::BAD_REQUEST);
+
+    sqlx::query!("DELETE FROM users WHERE id = $1", user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    jwks_server.abort();
+}
+
+#[tokio::test]
+async fn test_google_auth_rejects_unverified_existing_and_mismatched_sub_with_generic_403() {
+    let existing_unlinked_email = format!("existing_unlinked_{}@example.test", Uuid::new_v4());
+    let linked_email = format!("already_linked_{}@example.test", Uuid::new_v4());
+    let unverified_new_admin_email =
+        format!("unverified_admin_new_{}@example.test", Uuid::new_v4());
+    let admin_cfg = format!(
+        "{},{}",
+        existing_unlinked_email.to_uppercase(),
+        unverified_new_admin_email.to_uppercase()
+    );
+    let (app, pool, client_id, enc_key, header, jwks_server) =
+        setup_google_link_harness(&admin_cfg).await;
+
+    let unlinked_uid = sqlx::query_scalar!(
+        "INSERT INTO users (email, timezone, email_verified_at) VALUES ($1, 'UTC', now()) RETURNING id",
+        existing_unlinked_email
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let linked_uid = sqlx::query_scalar!(
+        "INSERT INTO users (email, timezone, email_verified_at) VALUES ($1, 'UTC', now()) RETURNING id",
+        linked_email
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let owner_sub = format!("sub_owner_{}", Uuid::new_v4());
+    sqlx::query!(
+        "INSERT INTO auth_identities (user_id, provider, provider_user_id) VALUES ($1, 'google', $2)",
+        linked_uid,
+        owner_sub
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let now_ts = Utc::now().timestamp() as usize;
+
+    // 1. email_verified=false against an existing account gives generic 403 and links nothing
+    let unv_existing_tok = encode(
+        &header,
+        &GoogleIdTokenPayload {
+            iss: "https://accounts.google.com".into(),
+            aud: client_id.clone(),
+            sub: format!("sub_unv_existing_{}", Uuid::new_v4()),
+            exp: now_ts + 300,
+            email: Some(existing_unlinked_email),
+            email_verified: Some(false),
+            name: None,
+            picture: None,
+        },
+        &enc_key,
+    )
+    .unwrap();
+    let res_unv = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/google")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "id_token": unv_existing_tok })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_unv.status(), StatusCode::FORBIDDEN);
+    let err_unv: Value =
+        serde_json::from_slice(&res_unv.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(
+        err_unv["error"]["message"],
+        "This Google account cannot be used to sign in."
+    );
+
+    let unlinked_identities: i64 = sqlx::query_scalar!(
+        "SELECT COUNT(*)::BIGINT FROM auth_identities WHERE user_id = $1",
+        unlinked_uid
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .unwrap_or(0);
+    assert_eq!(unlinked_identities, 0);
+
+    // 2. Different Google sub for already linked account returns identical generic 403
+    let other_sub_tok = encode(
+        &header,
+        &GoogleIdTokenPayload {
+            iss: "https://accounts.google.com".into(),
+            aud: client_id.clone(),
+            sub: format!("sub_other_{}", Uuid::new_v4()),
+            exp: now_ts + 300,
+            email: Some(linked_email),
+            email_verified: Some(true),
+            name: None,
+            picture: None,
+        },
+        &enc_key,
+    )
+    .unwrap();
+    let res_other = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/google")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "id_token": other_sub_tok })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_other.status(), StatusCode::FORBIDDEN);
+    let err_other: Value =
+        serde_json::from_slice(&res_other.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(err_other["error"]["message"], err_unv["error"]["message"]);
+
+    // 3. Unverified new Google email matching ADMIN_EMAILS never receives admin role
+    let unv_new_tok = encode(
+        &header,
+        &GoogleIdTokenPayload {
+            iss: "https://accounts.google.com".into(),
+            aud: client_id,
+            sub: format!("sub_unv_new_{}", Uuid::new_v4()),
+            exp: now_ts + 300,
+            email: Some(unverified_new_admin_email),
+            email_verified: Some(false),
+            name: None,
+            picture: None,
+        },
+        &enc_key,
+    )
+    .unwrap();
+    let res_unv_new = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/google")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "id_token": unv_new_tok })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_unv_new.status(), StatusCode::OK);
+    let body_unv_new: Value =
+        serde_json::from_slice(&res_unv_new.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(body_unv_new["user"]["role"], "user");
+    let created_new_uid = Uuid::parse_str(body_unv_new["user"]["id"].as_str().unwrap()).unwrap();
+
+    sqlx::query!(
+        "DELETE FROM users WHERE id = ANY($1)",
+        &[unlinked_uid, linked_uid, created_new_uid]
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    jwks_server.abort();
+}
+
+#[tokio::test]
+async fn test_google_auth_parallel_new_email_creates_one_user() {
+    let parallel_email = format!("parallel_google_{}@example.test", Uuid::new_v4());
+    let (app, pool, client_id, enc_key, header, jwks_server) = setup_google_link_harness("").await;
+
+    let now_ts = Utc::now().timestamp() as usize;
+    let tok = encode(
+        &header,
+        &GoogleIdTokenPayload {
+            iss: "https://accounts.google.com".into(),
+            aud: client_id,
+            sub: format!("sub_parallel_{}", Uuid::new_v4()),
+            exp: now_ts + 300,
+            email: Some(parallel_email.clone()),
+            email_verified: Some(true),
+            name: Some("Parallel Pilot".into()),
+            picture: None,
+        },
+        &enc_key,
+    )
+    .unwrap();
+
+    let req1 = Request::builder()
+        .method("POST")
+        .uri("/v1/auth/google")
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({ "id_token": tok })).unwrap(),
+        ))
+        .unwrap();
+    let req2 = Request::builder()
+        .method("POST")
+        .uri("/v1/auth/google")
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({ "id_token": tok })).unwrap(),
+        ))
+        .unwrap();
+
+    let (res1, res2) = tokio::join!(app.clone().oneshot(req1), app.oneshot(req2));
+    let res1 = res1.unwrap();
+    let res2 = res2.unwrap();
+    assert_eq!(res1.status(), StatusCode::OK);
+    assert_eq!(res2.status(), StatusCode::OK);
+
+    let b1: Value =
+        serde_json::from_slice(&res1.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let b2: Value =
+        serde_json::from_slice(&res2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(b1["user"]["id"], b2["user"]["id"]);
+
+    let user_count: i64 = sqlx::query_scalar!(
+        "SELECT COUNT(*)::BIGINT FROM users WHERE LOWER(email) = $1",
+        parallel_email
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .unwrap_or(0);
+    assert_eq!(user_count, 1);
+
+    let uid = Uuid::parse_str(b1["user"]["id"].as_str().unwrap()).unwrap();
+    let id_count: i64 = sqlx::query_scalar!(
+        "SELECT COUNT(*)::BIGINT FROM auth_identities WHERE user_id = $1 AND provider = 'google'",
+        uid
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .unwrap_or(0);
+    assert_eq!(id_count, 1);
+
+    sqlx::query!("DELETE FROM users WHERE id = $1", uid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    jwks_server.abort();
+}

@@ -167,6 +167,8 @@ fn build_cookie_header(token: &str, max_age: i64) -> String {
     )
 }
 
+const GENERIC_GOOGLE_LINK_ERROR: &str = "This Google account cannot be used to sign in.";
+
 #[utoipa::path(
     post,
     path = "/v1/auth/google",
@@ -185,17 +187,29 @@ pub async fn google_auth(
 
     let mut tx = state.pool.begin().await?;
 
+    let normalized_email = claims
+        .email
+        .as_deref()
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| !e.is_empty());
+    let google_email_verified = claims.email_verified.unwrap_or(false);
+
     // Determine initial role: Admin only if email is verified and in ADMIN_EMAILS
-    let initial_role = if let Some(ref em) = claims.email {
-        let lower = em.trim().to_lowercase();
-        if claims.email_verified.unwrap_or(false) && state.config.admin_emails.contains(&lower) {
+    let initial_role = match normalized_email {
+        Some(ref lower) if google_email_verified && state.config.admin_emails.contains(lower) => {
             UserRole::Admin
-        } else {
-            UserRole::User
         }
-    } else {
-        UserRole::User
+        _ => UserRole::User,
     };
+
+    if let Some(ref em) = normalized_email {
+        sqlx::query!(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            format!("google_auth_email:{em}")
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
 
     let existing_user_id: Option<uuid::Uuid> = sqlx::query_scalar!(
         r#"
@@ -210,7 +224,7 @@ pub async fn google_auth(
 
     let user = match existing_user_id {
         Some(uid) => {
-            if claims.email_verified.unwrap_or(false) {
+            if google_email_verified {
                 if initial_role == UserRole::Admin {
                     sqlx::query!(
                         r#"
@@ -251,42 +265,167 @@ pub async fn google_auth(
             .await?
         }
         None => {
-            let email_verified_at = if claims.email_verified.unwrap_or(false) {
-                Some(Utc::now())
+            let existing_by_email = if let Some(ref em) = normalized_email {
+                sqlx::query!(
+                    r#"
+                    SELECT id, email_verified_at
+                    FROM users
+                    WHERE LOWER(email) = $1
+                    LIMIT 1
+                    FOR UPDATE
+                    "#,
+                    em
+                )
+                .fetch_optional(&mut *tx)
+                .await?
             } else {
                 None
             };
 
-            let new_user = sqlx::query_as!(
-                User,
-                r#"
-                INSERT INTO users (email, full_name, avatar_url, timezone, role, email_verified_at)
-                VALUES ($1, $2, $3, 'UTC', $4, $5)
-                RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,
-                          email_verified_at, role as "role: UserRole", is_premium, premium_until,
-                          created_at, updated_at
-                "#,
-                claims.email,
-                claims.name,
-                claims.picture,
-                initial_role as UserRole,
-                email_verified_at
-            )
-            .fetch_one(&mut *tx)
-            .await?;
+            match existing_by_email {
+                Some(existing_row) => {
+                    if !google_email_verified {
+                        return Err(ApiError::Forbidden(GENERIC_GOOGLE_LINK_ERROR.into()));
+                    }
 
-            sqlx::query!(
-                r#"
-                INSERT INTO auth_identities (user_id, provider, provider_user_id)
-                VALUES ($1, 'google', $2)
-                "#,
-                new_user.id,
-                claims.sub
-            )
-            .execute(&mut *tx)
-            .await?;
+                    let existing_google_sub: Option<String> = sqlx::query_scalar!(
+                        r#"
+                        SELECT provider_user_id
+                        FROM auth_identities
+                        WHERE user_id = $1 AND provider = 'google'
+                        LIMIT 1
+                        "#,
+                        existing_row.id
+                    )
+                    .fetch_optional(&mut *tx)
+                    .await?;
 
-            new_user
+                    if existing_google_sub.is_some() {
+                        return Err(ApiError::Forbidden(GENERIC_GOOGLE_LINK_ERROR.into()));
+                    }
+
+                    sqlx::query!(
+                        r#"
+                        INSERT INTO auth_identities (user_id, provider, provider_user_id)
+                        VALUES ($1, 'google', $2)
+                        "#,
+                        existing_row.id,
+                        claims.sub
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+
+                    let linked_user = if existing_row.email_verified_at.is_none() {
+                        // Pre-hijack defense: linking to an unverified local user invalidates any
+                        // previously set password, sessions, and unused verification/reset tokens.
+                        sqlx::query!(
+                            "UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = $1 AND revoked = FALSE",
+                            existing_row.id
+                        )
+                        .execute(&mut *tx)
+                        .await?;
+
+                        sqlx::query!(
+                            "DELETE FROM email_verification_tokens WHERE user_id = $1 AND used_at IS NULL",
+                            existing_row.id
+                        )
+                        .execute(&mut *tx)
+                        .await?;
+
+                        sqlx::query!(
+                            "DELETE FROM password_reset_tokens WHERE user_id = $1 AND used_at IS NULL",
+                            existing_row.id
+                        )
+                        .execute(&mut *tx)
+                        .await?;
+
+                        sqlx::query_as!(
+                            User,
+                            r#"
+                            UPDATE users
+                            SET password_hash = NULL,
+                                email_verified_at = now(),
+                                full_name = COALESCE(full_name, $2),
+                                avatar_url = COALESCE(avatar_url, $3),
+                                role = CASE WHEN $4 THEN 'admin'::user_role ELSE role END,
+                                updated_at = now()
+                            WHERE id = $1
+                            RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,
+                                      email_verified_at, role as "role: UserRole", is_premium, premium_until,
+                                      created_at, updated_at
+                            "#,
+                            existing_row.id,
+                            claims.name,
+                            claims.picture,
+                            initial_role == UserRole::Admin
+                        )
+                        .fetch_one(&mut *tx)
+                        .await?
+                    } else {
+                        sqlx::query_as!(
+                            User,
+                            r#"
+                            UPDATE users
+                            SET full_name = COALESCE(full_name, $2),
+                                avatar_url = COALESCE(avatar_url, $3),
+                                role = CASE WHEN $4 THEN 'admin'::user_role ELSE role END,
+                                updated_at = now()
+                            WHERE id = $1
+                            RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,
+                                      email_verified_at, role as "role: UserRole", is_premium, premium_until,
+                                      created_at, updated_at
+                            "#,
+                            existing_row.id,
+                            claims.name,
+                            claims.picture,
+                            initial_role == UserRole::Admin
+                        )
+                        .fetch_one(&mut *tx)
+                        .await?
+                    };
+
+                    tracing::info!(user_id = %existing_row.id, "linked");
+                    linked_user
+                }
+                None => {
+                    let email_verified_at = if google_email_verified {
+                        Some(Utc::now())
+                    } else {
+                        None
+                    };
+
+                    let new_user = sqlx::query_as!(
+                        User,
+                        r#"
+                        INSERT INTO users (email, full_name, avatar_url, timezone, role, email_verified_at)
+                        VALUES ($1, $2, $3, 'UTC', $4, $5)
+                        RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,
+                                  email_verified_at, role as "role: UserRole", is_premium, premium_until,
+                                  created_at, updated_at
+                        "#,
+                        normalized_email,
+                        claims.name,
+                        claims.picture,
+                        initial_role as UserRole,
+                        email_verified_at
+                    )
+                    .fetch_one(&mut *tx)
+                    .await?;
+
+                    sqlx::query!(
+                        r#"
+                        INSERT INTO auth_identities (user_id, provider, provider_user_id)
+                        VALUES ($1, 'google', $2)
+                        "#,
+                        new_user.id,
+                        claims.sub
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+
+                    new_user
+                }
+            }
         }
     };
 
