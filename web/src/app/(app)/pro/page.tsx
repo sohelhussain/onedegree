@@ -1,5 +1,8 @@
 import { Sparkles } from "lucide-react";
 
+// RouteGuard drops this segment until auth resolves, so opt out of instant-navigation validation.
+export const instant = false;
+
 export default function ProPage() {
   return (
     <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6 text-center space-y-3">

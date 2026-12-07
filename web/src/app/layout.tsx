@@ -43,7 +43,11 @@ export default function RootLayout({
       lang="en"
       className={`${plusJakarta.variable} ${geistMono.variable} ${rubikMono.variable} h-full antialiased dark`}
     >
-      <body className="min-h-dvh flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] selection:bg-emerald-500/30 selection:text-emerald-200">
+      {/* Browser extensions can inject attributes onto <body> before React hydrates. */}
+      <body
+        suppressHydrationWarning
+        className="min-h-dvh flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] selection:bg-emerald-500/30 selection:text-emerald-200"
+      >
         <AuthProvider>
           {children}
           <Toaster position="top-center" richColors theme="dark" />
