@@ -152,9 +152,14 @@ export function GoogleSignInButton({
     }
 
     gsiCredentialHandler = (credential: string) => {
-      void loginRef.current(credential).then(() => {
-        onSuccessRef.current?.();
-      });
+      void loginRef
+        .current(credential)
+        .then(() => {
+          onSuccessRef.current?.();
+        })
+        .catch(() => {
+          // loginWithGoogle already displays a toast notification; prevent unhandledrejection
+        });
     };
 
     try {

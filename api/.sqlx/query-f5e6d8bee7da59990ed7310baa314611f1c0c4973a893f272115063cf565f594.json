@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                UPDATE users\n                SET coin_balance = coin_balance - $1,\n                    updated_at = now()\n                WHERE id = $2\n                RETURNING coin_balance\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "coin_balance",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f5e6d8bee7da59990ed7310baa314611f1c0c4973a893f272115063cf565f594"
+}

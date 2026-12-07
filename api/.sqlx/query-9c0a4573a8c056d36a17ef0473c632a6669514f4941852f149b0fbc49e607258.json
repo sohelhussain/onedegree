@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                            UPDATE users\n                            SET coin_balance = coin_balance + $1,\n                                last_coin_award_date = GREATEST(COALESCE(last_coin_award_date, $2), $2),\n                                last_coin_award_at = now(),\n                                updated_at = now()\n                            WHERE id = $3\n                            RETURNING coin_balance\n                            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "coin_balance",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Date",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9c0a4573a8c056d36a17ef0473c632a6669514f4941852f149b0fbc49e607258"
+}

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT action_id\n        FROM action_logs\n        WHERE user_id = $1 AND log_date = $2 AND status = 'done'\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "action_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3b8bed9630c3d6269f0a11e7b9a62d0aedfeec09be5ed3febf72de8f430c1939"
+}

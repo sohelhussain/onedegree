@@ -31,3 +31,143 @@ export interface ApiErrorResponse {
     message: string;
   };
 }
+
+export interface ActionItem {
+  id: string;
+  goal_id: string;
+  title: string;
+  duration_minutes: number;
+  coin_reward: number;
+  is_archived: boolean;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GoalProgress {
+  total_actions: number;
+  completed_today: number;
+  planned_minutes_today: number;
+  completed_minutes_today: number;
+}
+
+export interface GoalWithActions {
+  id: string;
+  title: string;
+  description: string | null;
+  start_date: string;
+  target_milestone_days: number;
+  color_hex: string;
+  is_archived: boolean;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+  actions: ActionItem[];
+  progress: GoalProgress;
+}
+
+export interface CreateGoalActionPayload {
+  title: string;
+  duration_minutes: number;
+  coin_reward?: number;
+}
+
+export interface CreateGoalPayload {
+  title: string;
+  description?: string;
+  target_milestone_days?: number;
+  color_hex?: string;
+  actions: CreateGoalActionPayload[];
+}
+
+export interface UpdateGoalPayload {
+  title?: string;
+  description?: string;
+  target_milestone_days?: number;
+  color_hex?: string;
+}
+
+export interface AddActionPayload {
+  title: string;
+  duration_minutes: number;
+  coin_reward?: number;
+}
+
+export interface UpdateActionPayload {
+  title?: string;
+  duration_minutes?: number;
+  coin_reward?: number;
+}
+
+export type TickStatus = "done" | "missed";
+
+export interface TickItem {
+  id: string;
+  action_id: string;
+  log_date: string;
+  status: TickStatus | string;
+  coins_earned: number;
+  coin_balance: number;
+  completed_at: string;
+  notes: string | null;
+}
+
+export interface UndoTickResponse {
+  action_id: string;
+  log_date: string;
+  coins_reversed: number;
+  coin_balance: number;
+}
+
+export interface CoinLedgerEntry {
+  id: string;
+  amount: number;
+  ref_type: string;
+  ref_id: string;
+  description: string;
+  created_at: string;
+}
+
+export interface TodoItem {
+  id: string;
+  title: string;
+  target_date: string;
+  origin_date?: string | null;
+  is_completed: boolean;
+  completed_at: string | null;
+  coin_reward: number;
+  coins_earned: number;
+  is_loop: boolean;
+  duration_minutes: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListTodosResponse {
+  date: string;
+  paid_today_count: number;
+  daily_coin_cap: number;
+  max_todos_per_day: number;
+  coin_balance: number;
+  todos: TodoItem[];
+}
+
+export interface CompleteTodoResponse {
+  todo: TodoItem;
+  paid_today_count: number;
+  coin_balance: number;
+}
+
+export interface CreateTodoPayload {
+  title: string;
+  target_date?: string;
+  duration_minutes?: number;
+  is_loop?: boolean;
+}
+
+export interface UpdateTodoPayload {
+  title?: string;
+  target_date?: string;
+  duration_minutes?: number;
+  is_loop?: boolean;
+}

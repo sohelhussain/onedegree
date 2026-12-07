@@ -235,6 +235,7 @@ onedegree/
    - If an email already belongs to an account, `POST /v1/auth/register` returns the generic `201` response without storing an unverified `users` row and dispatches a rate-limited existing-account notice email; unverified sign-ups live only in `pending_registrations` until verified.
    - Same error message for wrong email and wrong password (`"Invalid email or password"`, HTTP `401`), with dummy Argon2 timing parity when an account does not exist.
    - **Verified Email Requirement**: `POST /v1/auth/login` requires verified email. A valid email/password for an active unverified sign-up in `pending_registrations` returns HTTP `403` with error code `EMAIL_NOT_VERIFIED`, issues no tokens, and sets no cookie. Google sign-ins count as verified when Google's `email_verified` claim is `true` (and clear any matching `pending_registrations` row).
+   - **Account Linking Policy**: Google may link to an existing account only when Google reports `email_verified=true`; an unverified local account loses its password when linked (and its refresh tokens are revoked and unused verification/reset tokens deleted), while an already-verified local account keeps its password and existing sessions.
    - Password hashes are **never logged or returned** in any API response.
    - Login, registration, and verification-resend requests are **rate limited** via in-memory sliding window limiter.
 2. **Email Verification, Resend & Password Reset**:
@@ -243,7 +244,7 @@ onedegree/
    - `POST /v1/auth/resend-verification` always returns a generic `200 OK` whether or not a pending sign-up exists, enforces per-IP and per-email rate limits plus a 60-second per-email cooldown and 24h cap of 5, and rotates `token_hash` cleanly.
    - `MAILER` selects `console` (default for `development`/`local`/`test`, used by `make dev`), `file` (`local`/`test` only, writing JSONL to `/tmp/onedegree-mail-outbox.jsonl` with mode `0600`), or `resend` (`resend-rs`, also enabled in local dev via `make dev-mail`). Missing or unknown `APP_ENV` fails closed as `production`, refusing `console`/`file` and requiring `resend` + HTTPS `WEB_BASE_URL`.
 3. **Role & Admin Privileges**:
-   - `ADMIN_EMAILS` read from environment (e.g. `sohelhussaing@gmail.com`).
+   - `ADMIN_EMAILS` read from environment (e.g. `admin@example.test`; empty list when unset in local/development, required to be set in staging/production with explicit empty allowed).
    - A user is granted `role = 'admin'` **only upon verified email** (Google `email_verified == true` or confirmed password email verification token).
    - Unverified accounts cannot become admin.
    - No API endpoint may alter a user's role. Protected routes use the `RequireAdmin` extractor.

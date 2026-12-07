@@ -3,7 +3,10 @@ use axum::{
     body::Body,
     http::{
         Request, StatusCode,
-        header::{AUTHORIZATION, CONTENT_TYPE},
+        header::{
+            ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
+            ACCESS_CONTROL_REQUEST_METHOD, AUTHORIZATION, CONTENT_TYPE, ORIGIN,
+        },
     },
 };
 use chrono::{Duration, NaiveDate, Utc};
@@ -41,7 +44,7 @@ async fn setup_test_app() -> (Router, Arc<AppState>) {
         "DATABASE_URL" => Some(db_url.clone()),
         "CORS_ORIGIN" => Some("http://localhost:3000".to_string()),
         "MAILER" => Some("console".to_string()),
-        "ADMIN_EMAILS" => Some("admin_test@example.test".to_string()),
+        "ADMIN_EMAILS" => Some("admin@example.test".to_string()),
         _ => std::env::var(k).ok(),
     })
     .expect("Valid test configuration");
@@ -202,7 +205,10 @@ async fn test_backdated_future_window_and_undo_allows_negative_balance() {
             json!({ "date": future.to_string(), "status": "done" }).to_string(),
         ))
         .unwrap();
-    assert_eq!(app.clone().oneshot(fut_req).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        app.clone().oneshot(fut_req).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
 
     // >7 days old rejected
     let old_req = Request::builder()
@@ -214,7 +220,10 @@ async fn test_backdated_future_window_and_undo_allows_negative_balance() {
             json!({ "date": back_8.to_string(), "status": "done" }).to_string(),
         ))
         .unwrap();
-    assert_eq!(app.clone().oneshot(old_req).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        app.clone().oneshot(old_req).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
 
     // Backdated within 7 days gives 0 coins
     let back_req = Request::builder()
@@ -308,9 +317,14 @@ async fn test_timezone_change_cannot_give_second_today_and_idor_rejected() {
         .uri("/v1/me")
         .header(AUTHORIZATION, format!("Bearer {token}"))
         .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "timezone": "Pacific/Kiritimati" }).to_string()))
+        .body(Body::from(
+            json!({ "timezone": "Pacific/Kiritimati" }).to_string(),
+        ))
         .unwrap();
-    assert_eq!(app.clone().oneshot(tz_req).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app.clone().oneshot(tz_req).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     // Ticking action_2 in the new timezone's "today" within 24h must award 0 coins
     let req2 = Request::builder()
@@ -334,7 +348,10 @@ async fn test_timezone_change_cannot_give_second_today_and_idor_rejected() {
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(json!({ "status": "done" }).to_string()))
         .unwrap();
-    assert_eq!(app.clone().oneshot(idor_req).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.clone().oneshot(idor_req).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
 
     // Extra field rejected
     let extra_req = Request::builder()
@@ -352,4 +369,76 @@ async fn test_timezone_change_cannot_give_second_today_and_idor_rejected() {
     );
 
     cleanup_users(&state.pool, &[user.id, other_user.id]).await;
+}
+
+#[tokio::test]
+async fn test_cors_preflight_allows_put_for_ticks() {
+    let (app, _state) = setup_test_app().await;
+    let id = Uuid::new_v4();
+
+    let cases = [
+        ("GET", "/v1/goals".to_string()),
+        ("POST", "/v1/goals".to_string()),
+        ("PATCH", format!("/v1/goals/{id}")),
+        ("POST", format!("/v1/goals/{id}/archive")),
+        ("PUT", format!("/v1/actions/{id}/tick")),
+        ("DELETE", format!("/v1/actions/{id}/tick")),
+        ("GET", "/v1/todos".to_string()),
+        ("POST", "/v1/todos".to_string()),
+        ("PATCH", format!("/v1/todos/{id}")),
+        ("POST", format!("/v1/todos/{id}/complete")),
+        ("DELETE", format!("/v1/todos/{id}")),
+        ("GET", "/v1/coins/ledger".to_string()),
+        ("PATCH", "/v1/me".to_string()),
+    ];
+
+    for (method, path) in cases {
+        let allowed_req = Request::builder()
+            .method("OPTIONS")
+            .uri(&path)
+            .header(ORIGIN, "http://localhost:3000")
+            .header(ACCESS_CONTROL_REQUEST_METHOD, method)
+            .body(Body::empty())
+            .unwrap();
+
+        let res = app.clone().oneshot(allowed_req).await.unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "Allowed preflight failed for {method} {path}"
+        );
+        assert_eq!(
+            res.headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("http://localhost:3000"),
+            "Missing allow-origin for {method} {path}"
+        );
+        let allow_methods = res
+            .headers()
+            .get(ACCESS_CONTROL_ALLOW_METHODS)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            allow_methods.contains(method),
+            "CORS preflight must allow {method} on {path}, got '{allow_methods}'"
+        );
+
+        let evil_req = Request::builder()
+            .method("OPTIONS")
+            .uri(&path)
+            .header(ORIGIN, "https://evil.example.com")
+            .header(ACCESS_CONTROL_REQUEST_METHOD, method)
+            .body(Body::empty())
+            .unwrap();
+
+        let evil_res = app.clone().oneshot(evil_req).await.unwrap();
+        assert!(
+            evil_res
+                .headers()
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
+            "Foreign origin must receive no CORS allow-origin header for {method} {path}"
+        );
+    }
 }

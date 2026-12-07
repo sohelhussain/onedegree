@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        UPDATE users\n        SET \n            timezone = COALESCE($1, timezone),\n            full_name = COALESCE($2, full_name),\n            avatar_url = COALESCE($3, avatar_url),\n            updated_at = now()\n        WHERE id = $4\n        RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,\n                  email_verified_at, role as \"role: UserRole\", is_premium, premium_until,\n                  created_at, updated_at\n        ",
+  "query": "\n                            UPDATE users\n                            SET password_hash = NULL,\n                                email_verified_at = now(),\n                                full_name = COALESCE(full_name, $2),\n                                avatar_url = COALESCE(avatar_url, $3),\n                                role = CASE WHEN $4 THEN 'admin'::user_role ELSE role END,\n                                updated_at = now()\n                            WHERE id = $1\n                            RETURNING id, email, password_hash, full_name, avatar_url, timezone, coin_balance,\n                                      email_verified_at, role as \"role: UserRole\", is_premium, premium_until,\n                                      created_at, updated_at\n                            ",
   "describe": {
     "columns": [
       {
@@ -82,10 +82,10 @@
     ],
     "parameters": {
       "Left": [
-        "Varchar",
+        "Uuid",
         "Varchar",
         "Text",
-        "Uuid"
+        "Bool"
       ]
     },
     "nullable": [
@@ -104,5 +104,5 @@
       false
     ]
   },
-  "hash": "34be9c6cd83a731b8bc501cf1e6bc04d52929b9f919a9b77b3d1dfa6feb222f8"
+  "hash": "7aaf5fd27c95bd15ceab4e384efb8ec0af9e2ebd626d84e0a933b66d319a620f"
 }

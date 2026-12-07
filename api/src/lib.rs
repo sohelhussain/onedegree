@@ -72,10 +72,22 @@ impl Modify for SecurityAddon {
         routes::me::get_me,
         routes::me::update_me,
         routes::home::get_home,
+        routes::goals::create_goal,
+        routes::goals::list_goals,
+        routes::goals::update_goal,
+        routes::goals::archive_goal,
+        routes::goals::add_action,
+        routes::goals::update_action,
+        routes::goals::archive_action,
         routes::ticks::list_ticks,
         routes::ticks::upsert_tick,
         routes::ticks::undo_tick,
         routes::ticks::list_coin_ledger,
+        routes::todos::list_todos,
+        routes::todos::create_todo,
+        routes::todos::update_todo,
+        routes::todos::complete_todo,
+        routes::todos::delete_todo,
     ),
     components(
         schemas(
@@ -85,11 +97,24 @@ impl Modify for SecurityAddon {
             models::AuthResponse,
             models::RefreshResponse,
             models::HomeSummaryResponse,
+            models::GoalProgress,
+            models::ActionResponse,
+            models::GoalWithActionsResponse,
+            models::CreateGoalActionInput,
+            models::CreateGoalRequest,
+            models::UpdateGoalRequest,
+            models::AddActionRequest,
+            models::UpdateActionRequest,
             models::TickStatus,
             models::UpsertTickRequest,
             models::TickResponse,
             models::UndoTickResponse,
             models::CoinLedgerEntry,
+            models::TodoResponse,
+            models::ListTodosResponse,
+            models::CompleteTodoResponse,
+            models::CreateTodoRequest,
+            models::UpdateTodoRequest,
             routes::auth::GoogleAuthRequest,
             routes::auth::RegisterRequest,
             routes::auth::LoginRequest,
@@ -146,6 +171,7 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
         .allow_methods([
             Method::GET,
             Method::POST,
+            Method::PUT,
             Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,
@@ -182,6 +208,25 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
         )
         // Home summary
         .route("/v1/home", get(routes::home::get_home))
+        // Goals & Actions
+        .route(
+            "/v1/goals",
+            get(routes::goals::list_goals).post(routes::goals::create_goal),
+        )
+        .route(
+            "/v1/goals/{id}",
+            axum::routing::patch(routes::goals::update_goal),
+        )
+        .route("/v1/goals/{id}/archive", post(routes::goals::archive_goal))
+        .route("/v1/goals/{id}/actions", post(routes::goals::add_action))
+        .route(
+            "/v1/actions/{id}",
+            axum::routing::patch(routes::goals::update_action),
+        )
+        .route(
+            "/v1/actions/{id}/archive",
+            post(routes::goals::archive_action),
+        )
         // Ticks & Coin Ledger
         .route("/v1/ticks", get(routes::ticks::list_ticks))
         .route(
@@ -189,6 +234,19 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
             axum::routing::put(routes::ticks::upsert_tick).delete(routes::ticks::undo_tick),
         )
         .route("/v1/coins/ledger", get(routes::ticks::list_coin_ledger))
+        // Todos
+        .route(
+            "/v1/todos",
+            get(routes::todos::list_todos).post(routes::todos::create_todo),
+        )
+        .route(
+            "/v1/todos/{id}",
+            axum::routing::patch(routes::todos::update_todo).delete(routes::todos::delete_todo),
+        )
+        .route(
+            "/v1/todos/{id}/complete",
+            post(routes::todos::complete_todo),
+        )
         .merge(SwaggerUi::new("/v1/swagger-ui").url("/v1/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(Extension(app_state))
         .layer(TraceLayer::new_for_http())

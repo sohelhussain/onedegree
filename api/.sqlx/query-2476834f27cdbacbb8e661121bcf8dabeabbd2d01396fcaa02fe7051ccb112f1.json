@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                        INSERT INTO coin_transactions (user_id, amount, ref_type, ref_id, description)\n                        VALUES ($1, $2, 'habit_reversal', $3, $4)\n                        ON CONFLICT (ref_type, ref_id) DO NOTHING\n                        RETURNING id\n                        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Uuid",
+        "Varchar"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2476834f27cdbacbb8e661121bcf8dabeabbd2d01396fcaa02fe7051ccb112f1"
+}

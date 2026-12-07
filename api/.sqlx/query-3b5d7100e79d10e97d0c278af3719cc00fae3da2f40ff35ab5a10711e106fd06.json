@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id, action_id, log_date, status, coins_earned, completed_at, notes\n        FROM action_logs\n        WHERE user_id = $1 AND log_date BETWEEN $2 AND $3\n        ORDER BY log_date DESC, completed_at DESC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "action_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "log_date",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 3,
+        "name": "status",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 4,
+        "name": "coins_earned",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "completed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "notes",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "3b5d7100e79d10e97d0c278af3719cc00fae3da2f40ff35ab5a10711e106fd06"
+}

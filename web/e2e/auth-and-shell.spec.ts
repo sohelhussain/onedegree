@@ -217,7 +217,11 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await page.addInitScript(() => {
       const observer = new MutationObserver(() => {
         const text = document.body?.innerText || "";
-        if (text.includes("Coin Balance") || text.includes("Welcome,")) {
+        if (
+          text.includes("Coin Balance") ||
+          text.includes("Welcome,") ||
+          text.includes("You gave")
+        ) {
           (window as unknown as { __sawProtectedFlash?: boolean }).__sawProtectedFlash = true;
         }
       });
@@ -406,14 +410,15 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
 
     // 4. Open verification URL -> token stripped -> enter password -> lands directly in /today
     await confirmEmailVerification(page, verMail.url, password);
-    await expect(page.getByTestId("today-greeting")).toContainText("Welcome, QA Runner");
+    await expect(page.getByTestId("you-gave-heading")).toContainText("You gave 0%");
     expect(verifySetCookie).toContain("HttpOnly");
     expect(verifySetCookie).toContain("SameSite=Lax");
     expect(verifySetCookie).toContain("Path=/v1/auth");
 
     // 5. Log out and sign in cleanly -> lands back in /today shell
-    await page.getByRole("button", { name: "Account menu" }).click();
-    await page.getByRole("menuitem", { name: "Log out" }).click();
+    await page.getByTestId("avatar-sheet-trigger").click();
+    await expect(page.getByTestId("sheet-user-name")).toHaveText("QA Runner");
+    await page.getByTestId("sheet-signout-button").click();
     await page.waitForURL(/\/login/);
     await page.waitForLoadState("networkidle");
     await page.getByRole("tab", { name: "Email" }).click();
@@ -422,55 +427,62 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await page.getByRole("button", { name: "Sign in" }).click();
 
     await page.waitForURL(/\/today/);
-    await expect(page.getByTestId("today-greeting")).toContainText("Welcome, QA Runner");
-    await expect(page.getByTestId("today-coin-balance")).toHaveText("0");
+    await expect(page.getByTestId("you-gave-heading")).toContainText("You gave 0%");
     await expect(page.getByTestId("topbar-coin-balance")).toHaveText("0");
     expect(loginSetCookie).toContain("HttpOnly");
     expect(loginSetCookie).toContain("SameSite=Lax");
     expect(loginSetCookie).toContain("Path=/v1/auth");
     await page.screenshot({ path: `/tmp/pw-shell-${project}-390.png`, fullPage: true });
 
-    // Check desktop width centering (~480px)
+    // Check desktop responsive shell width (<= max-w-5xl 1024px) at 1280x800
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.waitForTimeout(200);
     const navWidth = await page.getByRole("navigation", { name: "Primary navigation" }).evaluate((el) => {
       return el.getBoundingClientRect().width;
     });
-    expect(navWidth).toBeLessThanOrEqual(482);
+    expect(navWidth).toBeLessThanOrEqual(1024);
     await page.screenshot({ path: `/tmp/pw-shell-${project}-desktop.png`, fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
 
     // 6. Reload stays signed in & no tokens in cookie/storage
     await page.reload();
-    await expect(page.getByTestId("today-greeting")).toContainText("Welcome, QA Runner");
+    await expect(page.getByTestId("you-gave-heading")).toContainText("You gave 0%");
     expect(refreshSetCookie).toContain("HttpOnly");
     await assertNoTokensInWebStorage(page);
 
     // 6b. Open a second tab and confirm signed in (wait sequentially so refresh token rotation never races)
     const page2 = await context.newPage();
     await page2.goto("/today");
-    await expect(page2.getByTestId("today-greeting")).toContainText("Welcome, QA Runner");
-    await expect(page2.getByTestId("today-coin-balance")).toHaveText("0");
+    await expect(page2.getByTestId("you-gave-heading")).toContainText("You gave 0%");
+    await expect(page2.getByTestId("topbar-coin-balance")).toHaveText("0");
     await page2.close();
 
-    // 7. Navigate Rewards & Progress tabs (reload first if second tab rotated refresh cookie only in memory)
-    await page.getByRole("link", { name: "Rewards" }).click();
-    await page.waitForURL(/\/rewards/);
-    await expect(page.getByText("No rewards configured yet")).toBeVisible();
-
+    // 7. Verify 3-tab footer (Today, Progress, Pro) and /goals + /rewards redirects
+    const footerLinks = page.getByTestId("bottom-nav").locator("a");
+    await expect(footerLinks).toHaveCount(3);
     await page.getByRole("link", { name: "Progress" }).click();
     await page.waitForURL(/\/progress/);
-    await expect(page.getByText("No habit history yet")).toBeVisible();
+    await expect(page.getByText("Habit Grid & Coin Ledger")).toBeVisible();
 
-    // 8. Logout via avatar menu -> Back button shows no user data
-    await page.getByRole("button", { name: "Account menu" }).click();
-    await expect(page.getByTestId("menu-user-name")).toHaveText("QA Runner");
-    await page.getByRole("menuitem", { name: "Log out" }).click();
+    await page.getByRole("link", { name: "Pro", exact: true }).click();
+    await page.waitForURL(/\/pro/);
+    await expect(page.getByText("1degree Pro")).toBeVisible();
+    await expect(page.getByText(/Coming soon/i)).toBeVisible();
+
+    await page.goto("/goals");
+    await page.waitForURL(/\/today/);
+    await page.goto("/rewards");
+    await page.waitForURL(/\/today/);
+
+    // 8. Logout via avatar sheet -> Back button shows no user data
+    await page.getByTestId("avatar-sheet-trigger").click();
+    await expect(page.getByTestId("sheet-user-name")).toHaveText("QA Runner");
+    await page.getByTestId("sheet-signout-button").click();
     await page.waitForURL(/\/login/);
 
     await page.goBack();
     await page.waitForURL(/\/login/);
-    await expect(page.getByTestId("today-greeting")).toHaveCount(0);
+    await expect(page.getByTestId("you-gave-heading")).toHaveCount(0);
 
     await context.close();
   });
@@ -497,8 +509,8 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await page.waitForURL(/\/check-email/);
     const { entry: verMail } = await waitForOutboxEntry(email, "verification", startIdx);
     await confirmEmailVerification(page, verMail.url, password);
-    await page.getByRole("button", { name: "Account menu" }).click();
-    await page.getByRole("menuitem", { name: "Log out" }).click();
+    await page.getByTestId("avatar-sheet-trigger").click();
+    await page.getByTestId("sheet-signout-button").click();
     await page.waitForURL(/\/login/);
 
     // Generic error parity: wrong password vs unknown email
@@ -528,6 +540,7 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await fillField(page.getByLabel("Email"), email);
     await page.getByRole("button", { name: "Send reset link" }).click();
     await expect(page.getByTestId("forgot-confirmation")).toBeVisible();
+    // (Account logout right after verification)
 
     const { entry: resetMail } = await waitForOutboxEntry(email, "password_reset", resetIdx);
     expect(resetMail.url).toMatch(/^http:\/\/localhost:3000\/reset-password\?token=/);
@@ -614,15 +627,35 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
       });
     });
 
+    await page.route("**/v1/goals**", async (route) => {
+      await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    });
+    await page.route("**/v1/todos**", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          date: "2026-12-05",
+          todos: [],
+          coin_balance: 42,
+          paid_today_count: 0,
+          daily_coin_cap: 3,
+        }),
+      });
+    });
+    await page.route("**/v1/ticks**", async (route) => {
+      await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    });
+
     await page.goto("/today");
-    await expect(page.getByTestId("today-greeting")).toContainText(`Welcome, ${xssName}`);
+    await expect(page.getByTestId("you-gave-heading")).toBeVisible();
     await expect(page.getByTestId("avatar-initials")).toBeVisible();
     await expect(page.locator("img[src*='evil.example']")).toHaveCount(0);
     expect(dialogFired).toBe(false);
     expect(blockedUrls.some((u) => u.includes("evil.example"))).toBe(false);
 
-    await page.getByRole("button", { name: "Account menu" }).click();
-    await expect(page.getByTestId("menu-user-name")).toHaveText(xssName);
+    await page.getByTestId("avatar-sheet-trigger").click();
+    await expect(page.getByTestId("sheet-user-name")).toHaveText(xssName);
     await page.screenshot({ path: "/tmp/pw-xss-check.png", fullPage: true });
 
     await context.close();
@@ -700,6 +733,7 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
   test("Step D attacker: throttled double-submit sends 1 request, GET verify-email no-JS safe, cross-context verify, outage recovery, injection, and keyboard/paste a11y", async ({
     browser,
   }, testInfo) => {
+    test.setTimeout(90_000);
     const project = testInfo.project.name;
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
@@ -758,6 +792,9 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     ).toBeVisible();
     await expect(page.getByRole("button", { name: "Create account" })).toBeEnabled();
     await page.unroute("**/v1/auth/register");
+
+    // Wait cleanly so earlier cross-file/previous-test register calls age out of the 60s per-IP window
+    await page.waitForTimeout(25_000);
 
     // D.1 Throttled network + double-click + rapid Enter fires strictly ONE register POST
     let registerPostCount = 0;
@@ -818,7 +855,9 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await fillField(pageB.locator("#verify-password"), attackerPass);
     await pageB.getByRole("button", { name: "Verify email" }).click();
     await pageB.waitForURL(/\/today/);
-    await expect(pageB.getByTestId("today-greeting")).toContainText(attackerName);
+    await expect(pageB.getByTestId("you-gave-heading")).toBeVisible();
+    await pageB.getByTestId("avatar-sheet-trigger").click();
+    await expect(pageB.getByTestId("sheet-user-name")).toHaveText(attackerName);
     expect(dialogFired).toBe(false);
     const xssTriggered = await pageB.evaluate(
       () => Boolean((window as unknown as { __xss?: number }).__xss)
@@ -900,8 +939,8 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await page.waitForURL(/\/check-email/);
     const { entry: verMail } = await waitForOutboxEntry(email, "verification", startIdx);
     await confirmEmailVerification(page, verMail.url, password);
-    await page.getByRole("button", { name: "Account menu" }).click();
-    await page.getByRole("menuitem", { name: "Log out" }).click();
+    await page.getByTestId("avatar-sheet-trigger").click();
+    await page.getByTestId("sheet-signout-button").click();
     await page.waitForURL(/\/login/);
 
     // /login -> working Google button must stay visible > 10s
@@ -941,8 +980,8 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.waitForURL(/\/today/);
 
-    await page.getByRole("button", { name: "Account menu" }).click();
-    await page.getByRole("menuitem", { name: "Log out" }).click();
+    await page.getByTestId("avatar-sheet-trigger").click();
+    await page.getByTestId("sheet-signout-button").click();
     await page.waitForURL(/\/login/);
     await expect(page.getByTestId("stub-gsi-button")).toBeVisible();
     await expect(page.getByTestId("google-fallback-notice")).toHaveCount(0);
@@ -1091,6 +1130,76 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByTestId("login-error")).toContainText("Invalid email or password");
 
+    await context.close();
+  });
+
+  test("Google sign-in network failure shows friendly error without unhandledrejection", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await attachHostGuard(context);
+    await context.route("https://accounts.google.com/gsi/client**", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/javascript",
+        body: `
+          window.google = {
+            accounts: {
+              id: {
+                initialize: function(cfg) { window.__gsiCb = cfg.callback; },
+                renderButton: function(parent) {
+                  var btn = document.createElement("button");
+                  btn.type = "button";
+                  btn.setAttribute("data-testid", "stub-gsi-click");
+                  btn.textContent = "Continue with Google";
+                  btn.style.width = "310px";
+                  btn.style.height = "40px";
+                  btn.addEventListener("click", function() {
+                    if (window.__gsiCb) window.__gsiCb({ credential: "mock-id-token" });
+                  });
+                  parent.innerHTML = "";
+                  parent.appendChild(btn);
+                },
+                prompt: function() {}
+              }
+            }
+          };
+        `,
+      });
+    });
+    await context.route("**/v1/auth/refresh", async (route) => {
+      await route.fulfill({ status: 401, contentType: "application/json", body: "{}" });
+    });
+    await context.route("**/v1/auth/google", async (route) => {
+      await route.abort("connectionrefused");
+    });
+
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    const unhandledRejections: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    await page.addInitScript(() => {
+      window.addEventListener("unhandledrejection", (event) => {
+        const list =
+          (window as unknown as { __unhandled?: string[] }).__unhandled ?? [];
+        list.push(String(event.reason));
+        (window as unknown as { __unhandled?: string[] }).__unhandled = list;
+      });
+    });
+
+    await page.goto("/login", { waitUntil: "domcontentloaded" });
+    await page.getByTestId("stub-gsi-click").click();
+
+    await expect(
+      page.getByText("Unable to reach authentication server. Please check your connection.")
+    ).toBeVisible();
+    const browserUnhandled = await page.evaluate(
+      () => (window as unknown as { __unhandled?: string[] }).__unhandled ?? []
+    );
+    unhandledRejections.push(...browserUnhandled);
+
+    expect(pageErrors).toEqual([]);
+    expect(unhandledRejections).toEqual([]);
     await context.close();
   });
 });
