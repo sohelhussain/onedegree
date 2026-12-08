@@ -466,7 +466,7 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
 
     await page.getByRole("link", { name: "Pro", exact: true }).click();
     await page.waitForURL(/\/pro/);
-    await expect(page.getByText("1degree Pro")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "1degree Pro" })).toBeVisible();
     await expect(page.getByText(/Coming soon/i)).toBeVisible();
 
     await page.goto("/goals");
