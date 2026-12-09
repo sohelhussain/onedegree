@@ -265,8 +265,13 @@ test.describe("Progress page & stats charts", () => {
 
     const detailsToggle = page.getByTestId("progress-details-toggle");
     await expect(detailsToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(detailsToggle).toHaveAttribute("aria-controls", "progress-details-panel");
+    await expect(page.locator("#progress-details-panel")).not.toBeVisible();
+    await expect(page.getByRole("heading", { name: "7-Day Habit Grid" })).not.toBeVisible();
+    await expect(page.getByRole("heading", { name: "Coin Ledger" })).not.toBeVisible();
     await detailsToggle.click();
     await expect(detailsToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator("#progress-details-panel")).toBeVisible();
     await expect(page.getByRole("heading", { name: "7-Day Habit Grid" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Coin Ledger" })).toBeVisible();
 
@@ -374,17 +379,22 @@ test.describe("Progress page & stats charts", () => {
     await expect(addGoalLink).toBeVisible();
     await expect(addGoalLink).toHaveAttribute("href", "/today");
 
-    // Details starts collapsed & headings inside it are hidden until expanded
+    // Details starts collapsed & contents are hidden until expanded
     const detailsToggle = page.getByTestId("progress-details-toggle");
     await expect(detailsToggle).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByRole("heading", { name: "7-Day Habit Grid" })).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "Coin Ledger" })).toHaveCount(0);
+    await expect(detailsToggle).toHaveAttribute("aria-controls", "progress-details-panel");
+    await expect(page.locator("#progress-details-panel")).not.toBeVisible();
+    await expect(page.getByRole("heading", { name: "7-Day Habit Grid" })).not.toBeVisible();
+    await expect(page.getByRole("heading", { name: "Coin Ledger" })).not.toBeVisible();
     await expect(page.locator("body")).not.toContainText(/Goals tab/i);
 
-    // Keyboard toggle opens Details & shows habit-grid empty state with Today CTA
+    // Keyboard Enter opens Details & shows 7-Day Habit Grid and Coin Ledger
     await detailsToggle.focus();
     await page.keyboard.press("Enter");
     await expect(detailsToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator("#progress-details-panel")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "7-Day Habit Grid" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Coin Ledger" })).toBeVisible();
     const gridEmpty = page.getByTestId("habit-grid-empty-state");
     await expect(gridEmpty).toBeVisible({ timeout: 10_000 });
     await expect(gridEmpty).toContainText("Add a goal with + Goal on the Today screen.");

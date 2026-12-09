@@ -543,130 +543,132 @@ export default function ProgressPage() {
           )}
         </button>
 
-        {detailsOpen && (
-          <div
-            id="progress-details-panel"
-            className="border-t border-[var(--border-subtle)] p-5 space-y-6"
-          >
-            {/* 7-Day Habit Grid */}
-            <div className="space-y-4 overflow-x-auto">
-              <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                7-Day Habit Grid
-              </h3>
-              {detailsLoading ? (
-                <p className="text-sm text-[var(--text-muted)]">Loading grid...</p>
-              ) : actions.length === 0 ? (
-                <div className="space-y-3" data-testid="habit-grid-empty-state">
-                  <p className="text-sm text-[var(--text-muted)]">
-                    Add a goal with + Goal on the Today screen.
-                  </p>
-                  <Link
-                    href="/today"
-                    className="inline-flex items-center justify-center rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-                  >
-                    Add a goal
-                  </Link>
-                </div>
-              ) : (
-                <table className="w-full text-left border-collapse min-w-[520px]">
-                  <thead>
-                    <tr className="border-b border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
-                      <th className="py-2 pr-3 font-medium">Action</th>
-                      {dates.map((d) => (
-                        <th key={d} className="py-2 px-1.5 text-center font-medium">
-                          {d.slice(5)}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {actions.map((act) => (
-                      <tr key={act.id} className="border-b border-[var(--border-subtle)]/50">
-                        <td className="py-2.5 pr-3">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className="h-2.5 w-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: act.goalColor }}
-                            />
-                            <span className="text-xs font-medium text-[var(--text-primary)]">
-                              {act.title}
-                            </span>
-                          </div>
-                        </td>
-                        {dates.map((d) => {
-                          const tick = tickMap.get(`${act.id}:${d}`);
-                          const isDone = tick?.status === "done";
-                          const isMissed = tick?.status === "missed";
-                          return (
-                            <td key={d} className="py-2 px-1.5 text-center">
-                              <button
-                                type="button"
-                                onClick={() => void cycleCell(act.id, d)}
-                                aria-label={`${act.title} on ${d}: ${tick?.status ?? "empty"}`}
-                                className={`h-8 w-8 rounded-lg border inline-flex items-center justify-center transition ${
-                                  isDone
-                                    ? "bg-emerald-500 border-emerald-500 text-slate-950"
-                                    : isMissed
-                                      ? "bg-amber-500/20 border-amber-400 text-amber-300"
-                                      : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-emerald-400"
-                                }`}
-                              >
-                                {isDone ? (
-                                  <Check className="h-4 w-4" />
-                                ) : isMissed ? (
-                                  <X className="h-4 w-4" />
-                                ) : (
-                                  <RotateCcw className="h-3 w-3 opacity-30" />
-                                )}
-                              </button>
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-
-            {/* Coin Ledger */}
-            <div className="space-y-3">
-              <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                Coin Ledger
-              </h3>
-              {ledger.length === 0 ? (
+        <div
+          id="progress-details-panel"
+          hidden={!detailsOpen}
+          aria-hidden={!detailsOpen}
+          className={
+            detailsOpen ? "border-t border-[var(--border-subtle)] p-5 space-y-6" : "hidden"
+          }
+        >
+          {/* 7-Day Habit Grid */}
+          <div className="space-y-4 overflow-x-auto">
+            <h3 className="text-sm font-bold text-[var(--text-primary)]">
+              7-Day Habit Grid
+            </h3>
+            {detailsLoading ? (
+              <p className="text-sm text-[var(--text-muted)]">Loading grid...</p>
+            ) : actions.length === 0 ? (
+              <div className="space-y-3" data-testid="habit-grid-empty-state">
                 <p className="text-sm text-[var(--text-muted)]">
-                  No coin transactions yet.
+                  Add a goal with + Goal on the Today screen.
                 </p>
-              ) : (
-                <ul className="space-y-2">
-                  {ledger.map((entry) => (
-                    <li
-                      key={entry.id}
-                      className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-[var(--text-primary)] truncate">
-                          {entry.description}
-                        </p>
-                        <p className="text-[11px] text-[var(--text-muted)]">
-                          {entry.ref_type} · {new Date(entry.created_at).toLocaleString()}
-                        </p>
-                      </div>
-                      <span
-                        className={`font-game text-sm tabular-nums shrink-0 ${
-                          entry.amount >= 0 ? "text-[var(--coin-gold)]" : "text-red-300"
-                        }`}
-                      >
-                        {entry.amount >= 0 ? `+${entry.amount}` : entry.amount}
-                      </span>
-                    </li>
+                <Link
+                  href="/today"
+                  className="inline-flex items-center justify-center rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                >
+                  Add a goal
+                </Link>
+              </div>
+            ) : (
+              <table className="w-full text-left border-collapse min-w-[520px]">
+                <thead>
+                  <tr className="border-b border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
+                    <th className="py-2 pr-3 font-medium">Action</th>
+                    {dates.map((d) => (
+                      <th key={d} className="py-2 px-1.5 text-center font-medium">
+                        {d.slice(5)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {actions.map((act) => (
+                    <tr key={act.id} className="border-b border-[var(--border-subtle)]/50">
+                      <td className="py-2.5 pr-3">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: act.goalColor }}
+                          />
+                          <span className="text-xs font-medium text-[var(--text-primary)]">
+                            {act.title}
+                          </span>
+                        </div>
+                      </td>
+                      {dates.map((d) => {
+                        const tick = tickMap.get(`${act.id}:${d}`);
+                        const isDone = tick?.status === "done";
+                        const isMissed = tick?.status === "missed";
+                        return (
+                          <td key={d} className="py-2 px-1.5 text-center">
+                            <button
+                              type="button"
+                              onClick={() => void cycleCell(act.id, d)}
+                              aria-label={`${act.title} on ${d}: ${tick?.status ?? "empty"}`}
+                              className={`h-8 w-8 rounded-lg border inline-flex items-center justify-center transition ${
+                                isDone
+                                  ? "bg-emerald-500 border-emerald-500 text-slate-950"
+                                  : isMissed
+                                    ? "bg-amber-500/20 border-amber-400 text-amber-300"
+                                    : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-emerald-400"
+                              }`}
+                            >
+                              {isDone ? (
+                                <Check className="h-4 w-4" />
+                              ) : isMissed ? (
+                                <X className="h-4 w-4" />
+                              ) : (
+                                <RotateCcw className="h-3 w-3 opacity-30" />
+                              )}
+                            </button>
+                          </td>
+                        );
+                      })}
+                    </tr>
                   ))}
-                </ul>
-              )}
-            </div>
+                </tbody>
+              </table>
+            )}
           </div>
-        )}
+
+          {/* Coin Ledger */}
+          <div className="space-y-3">
+            <h3 className="text-sm font-bold text-[var(--text-primary)]">
+              Coin Ledger
+            </h3>
+            {ledger.length === 0 ? (
+              <p className="text-sm text-[var(--text-muted)]">
+                No coin transactions yet.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {ledger.map((entry) => (
+                  <li
+                    key={entry.id}
+                    className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-[var(--text-primary)] truncate">
+                        {entry.description}
+                      </p>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        {entry.ref_type} · {new Date(entry.created_at).toLocaleString()}
+                      </p>
+                    </div>
+                    <span
+                      className={`font-game text-sm tabular-nums shrink-0 ${
+                        entry.amount >= 0 ? "text-[var(--coin-gold)]" : "text-red-300"
+                      }`}
+                    >
+                      {entry.amount >= 0 ? `+${entry.amount}` : entry.amount}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
       </section>
     </div>
   );
