@@ -171,3 +171,90 @@ export interface UpdateTodoPayload {
   duration_minutes?: number;
   is_loop?: boolean;
 }
+
+
+export interface DailyStatPoint {
+  date: string;
+  planned_minutes: number;
+  done_minutes: number;
+  score: number | null;
+  moving_avg_7d: number | null;
+}
+
+export interface GoalDailySeries {
+  goal_id: string;
+  goal_title: string;
+  goal_color: string;
+  days: DailyStatPoint[];
+}
+
+export interface DailyStatsResponse {
+  from: string;
+  to: string;
+  timezone: string;
+  goal_id: string | null;
+  history_limited: boolean;
+  earliest_available: string | null;
+  days: DailyStatPoint[];
+  goals: GoalDailySeries[];
+}
+
+export interface GoalStatSummary {
+  goal_id: string;
+  title: string;
+  color: string;
+  avg_score: number | null;
+  planned_minutes: number;
+  done_minutes: number;
+  active_days: number;
+  streak: number;
+}
+
+export interface GoalsStatsResponse {
+  window_days: number;
+  history_limited: boolean;
+  earliest_available: string | null;
+  today_date: string;
+  today_planned_minutes: number;
+  today_done_minutes: number;
+  today_score: number | null;
+  current_streak: number;
+  longest_streak: number;
+  goals: GoalStatSummary[];
+}
+
+export interface RadarActionStat {
+  action_id: string;
+  title: string;
+  days_active: number;
+  days_done: number;
+  rate: number;
+}
+
+export interface RadarStatsResponse {
+  goal_id: string;
+  goal_title: string;
+  goal_color: string;
+  days: number;
+  minimum_actions: number;
+  sufficient_actions: boolean;
+  weakest_action: RadarActionStat | null;
+  actions: RadarActionStat[];
+}
+
+export interface HeatmapDay {
+  date: string;
+  planned_minutes: number;
+  done_minutes: number;
+  score: number | null;
+  level: number;
+}
+
+export interface HeatmapStatsResponse {
+  from: string;
+  to: string;
+  timezone: string;
+  history_limited: boolean;
+  earliest_available: string | null;
+  days: HeatmapDay[];
+}

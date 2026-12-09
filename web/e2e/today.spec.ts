@@ -404,10 +404,15 @@ test.describe("Today screen v2 e2e", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("avatar-sheet")).toHaveCount(0);
 
-    // 12. Countdown with page.clock: stored keyed by user without title, reload keeps remaining time,
+    // 12. Countdown with page.clock: compact button inside TearButton row with >=44px target,
+    // stored keyed by user without title, reload keeps remaining time,
     // expiry reuses single shared alarm element without constructing a new one
     await page.clock.install();
-    await page.getByRole("button", { name: /Start countdown/i }).first().click();
+    const firstCountdownBtn = page.getByRole("button", { name: /Start countdown/i }).first();
+    const countdownBox = await firstCountdownBtn.boundingBox();
+    expect(countdownBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+    expect(countdownBox?.width ?? 0).toBeGreaterThanOrEqual(44);
+    await firstCountdownBtn.click();
     await expect(page.getByText("20 min left")).toBeVisible();
 
     const storedState = await page.evaluate(() => {

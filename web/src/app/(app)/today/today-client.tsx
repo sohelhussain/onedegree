@@ -464,39 +464,45 @@ export default function TodayPage() {
     }
   }
 
-  function startCountdownNow(action: ActionItem) {
-    stopAlarmSound();
-    setSoundBlockedAlarm(null);
-    void unlockSharedAudio();
-    const now = Date.now();
-    const next: StoredCountdown = {
-      actionId: action.id,
-      endTimeMs: now + action.duration_minutes * 60_000,
-      durationMinutes: action.duration_minutes,
-    };
-    saveCountdown(userId, next, now);
-    setCountdown(next);
-    setNowMs(now);
-  }
-
-  function handleCountdownButtonClick(action: ActionItem) {
-    if (countdown && countdown.actionId === action.id) {
+  const startCountdownNow = useCallback(
+    (action: ActionItem) => {
       stopAlarmSound();
       setSoundBlockedAlarm(null);
-      saveCountdown(userId, null);
-      setCountdown(null);
-      return;
-    }
+      void unlockSharedAudio();
+      const now = Date.now();
+      const next: StoredCountdown = {
+        actionId: action.id,
+        endTimeMs: now + action.duration_minutes * 60_000,
+        durationMinutes: action.duration_minutes,
+      };
+      saveCountdown(userId, next, now);
+      setCountdown(next);
+      setNowMs(now);
+    },
+    [userId]
+  );
 
-    void unlockSharedAudio();
+  const handleCountdownButtonClick = useCallback(
+    (action: ActionItem) => {
+      if (countdown && countdown.actionId === action.id) {
+        stopAlarmSound();
+        setSoundBlockedAlarm(null);
+        saveCountdown(userId, null);
+        setCountdown(null);
+        return;
+      }
 
-    if (countdown && countdown.actionId !== action.id && countdown.endTimeMs > nowMs) {
-      setSwitchCountdownCandidate(action);
-      return;
-    }
+      void unlockSharedAudio();
 
-    startCountdownNow(action);
-  }
+      if (countdown && countdown.actionId !== action.id && countdown.endTimeMs > nowMs) {
+        setSwitchCountdownCandidate(action);
+        return;
+      }
+
+      startCountdownNow(action);
+    },
+    [countdown, nowMs, startCountdownNow, userId]
+  );
 
   async function handleTearTodo(todo: TodoItem): Promise<boolean> {
     try {
@@ -995,62 +1001,73 @@ export default function TodayPage() {
                         confirmedDescription={`+${action.coin_reward} coins`}
                         resetAfter={0}
                         stubTestId={`habit-tear-${action.id}`}
+                        bodyAction={
+                          <button
+                            type="button"
+                            onClick={() => handleCountdownButtonClick(action)}
+                            data-testid={`countdown-btn-${action.id}`}
+                            aria-label={
+                              isTimeUp
+                                ? `Time is up for ${action.title}`
+                                : isTimerForThis
+                                  ? `${minsLeft} min left for ${action.title}, cancel countdown`
+                                  : `Start countdown for ${action.title}`
+                            }
+                            title={
+                              isTimeUp
+                                ? "Stop alarm"
+                                : isTimerForThis
+                                  ? "Cancel countdown"
+                                  : "Start countdown"
+                            }
+                            className={`min-h-[44px] inline-flex items-center justify-center rounded-xl border text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                              isTimeUp
+                                ? "px-2.5 gap-1 bg-red-500/20 border-red-400 text-red-200 animate-pulse"
+                                : isTimerForThis
+                                  ? "px-2.5 gap-1 bg-amber-500/15 border-amber-400 text-amber-200"
+                                  : "min-w-[44px] bg-[var(--bg-canvas)]/70 border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <Timer className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            {(isTimeUp || isTimerForThis) && (
+                              <span className="whitespace-nowrap">
+                                {isTimeUp ? "Time is up" : `${minsLeft} min left`}
+                              </span>
+                            )}
+                          </button>
+                        }
                         onConfirm={() => handleTearHabit(action)}
                       />
 
-                      <div className="flex items-center justify-between gap-2 px-1">
+                      <div className="flex items-center justify-end gap-1 px-1">
                         <button
                           type="button"
-                          onClick={() => handleCountdownButtonClick(action)}
-                          data-testid={`countdown-btn-${action.id}`}
-                          className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
-                            isTimeUp
-                              ? "bg-red-500/20 border-red-400 text-red-200 animate-pulse"
-                              : isTimerForThis
-                                ? "bg-amber-500/15 border-amber-400 text-amber-200"
-                                : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                          }`}
+                          aria-label={`Edit ${action.title}`}
+                          onClick={() => {
+                            setEditingAction(action);
+                            setEditActionTitle(action.title);
+                            setEditActionMinutes(action.duration_minutes);
+                            setEditActionCoins(action.coin_reward);
+                          }}
+                          className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         >
-                          <Timer className="h-3.5 w-3.5" />
-                          <span>
-                            {isTimeUp
-                              ? "Time is up"
-                              : isTimerForThis
-                                ? `${minsLeft} min left`
-                                : "Start countdown"}
-                          </span>
+                          <Pencil className="h-4 w-4" />
                         </button>
-
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            aria-label={`Edit ${action.title}`}
-                            onClick={() => {
-                              setEditingAction(action);
-                              setEditActionTitle(action.title);
-                              setEditActionMinutes(action.duration_minutes);
-                              setEditActionCoins(action.coin_reward);
-                            }}
-                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Delete ${action.title}`}
-                            onClick={() =>
-                              setDeleteTarget({
-                                kind: "action",
-                                id: action.id,
-                                title: action.title,
-                              })
-                            }
-                            data-testid={`delete-action-${action.id}`}
-                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-red-300"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${action.title}`}
+                          onClick={() =>
+                            setDeleteTarget({
+                              kind: "action",
+                              id: action.id,
+                              title: action.title,
+                            })
+                          }
+                          data-testid={`delete-action-${action.id}`}
+                          className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-red-300"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
                       </div>
                     </>
                   )}

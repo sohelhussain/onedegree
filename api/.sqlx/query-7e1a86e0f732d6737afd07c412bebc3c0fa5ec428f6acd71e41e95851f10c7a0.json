@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id FROM users WHERE email = $1 LIMIT 1",
+  "query": "SELECT id FROM goals WHERE id = $1 AND user_id = $2",
   "describe": {
     "columns": [
       {
@@ -11,12 +11,13 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Uuid",
+        "Uuid"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "400836cd56b43a17d1c799cb55aba7c69a1981a2be938c7cb57fc4c72132e39d"
+  "hash": "7e1a86e0f732d6737afd07c412bebc3c0fa5ec428f6acd71e41e95851f10c7a0"
 }

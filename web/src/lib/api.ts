@@ -348,3 +348,43 @@ export function deleteTodoApi(todoId: string): Promise<void> {
     method: "DELETE",
   });
 }
+
+
+export function getDailyStatsApi(params?: {
+  from?: string;
+  to?: string;
+  goal_id?: string;
+}): Promise<import("./types").DailyStatsResponse> {
+  const sp = new URLSearchParams();
+  if (params?.from) sp.set("from", params.from);
+  if (params?.to) sp.set("to", params.to);
+  if (params?.goal_id) sp.set("goal_id", params.goal_id);
+  const qs = sp.toString() ? `?${sp.toString()}` : "";
+  return apiClient(`/stats/daily${qs}`);
+}
+
+export function getGoalsStatsApi(
+  window = 30
+): Promise<import("./types").GoalsStatsResponse> {
+  return apiClient(`/stats/goals?window=${window}`);
+}
+
+export function getRadarStatsApi(
+  goalId: string,
+  days = 30
+): Promise<import("./types").RadarStatsResponse> {
+  return apiClient(
+    `/stats/radar?goal_id=${encodeURIComponent(goalId)}&days=${days}`
+  );
+}
+
+export function getHeatmapStatsApi(params?: {
+  from?: string;
+  to?: string;
+}): Promise<import("./types").HeatmapStatsResponse> {
+  const sp = new URLSearchParams();
+  if (params?.from) sp.set("from", params.from);
+  if (params?.to) sp.set("to", params.to);
+  const qs = sp.toString() ? `?${sp.toString()}` : "";
+  return apiClient(`/stats/heatmap${qs}`);
+}

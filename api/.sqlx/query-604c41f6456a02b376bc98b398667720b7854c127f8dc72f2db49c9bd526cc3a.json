@@ -1,0 +1,55 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH days AS (\n            SELECT gs::date AS stat_date\n            FROM generate_series($1::date, $2::date, interval '1 day') AS gs\n        ),\n        all_user_goals AS (\n            SELECT id, title, color_hex, created_at, is_archived, archived_at\n            FROM goals\n            WHERE user_id = $3\n        ),\n        active_actions AS (\n            SELECT\n                a.id,\n                a.goal_id,\n                COALESCE(a.duration_minutes, 20)::integer AS duration_minutes,\n                (a.created_at AT TIME ZONE $4)::date AS created_date,\n                CASE\n                    WHEN a.is_archived THEN COALESCE((a.archived_at AT TIME ZONE $4)::date, '-infinity'::date)\n                    ELSE NULL\n                END AS inactive_on_date\n            FROM daily_actions a\n            WHERE a.user_id = $3\n        ),\n        per_goal_day AS (\n            SELECT\n                g.id AS goal_id,\n                g.title AS goal_title,\n                g.color_hex AS goal_color,\n                g.is_archived AS goal_is_archived,\n                g.created_at AS goal_created_at,\n                d.stat_date,\n                COALESCE(SUM(a.duration_minutes), 0)::integer AS planned_minutes,\n                COALESCE(\n                    SUM(CASE WHEN l.status = 'done' THEN a.duration_minutes ELSE 0 END),\n                    0\n                )::integer AS done_minutes\n            FROM all_user_goals g\n            CROSS JOIN days d\n            LEFT JOIN active_actions a\n              ON a.goal_id = g.id\n             AND a.created_date <= d.stat_date\n             AND (a.inactive_on_date IS NULL OR a.inactive_on_date > d.stat_date)\n             AND (\n                 g.is_archived = FALSE\n                 OR (g.archived_at IS NOT NULL AND (g.archived_at AT TIME ZONE $4)::date > d.stat_date)\n             )\n            LEFT JOIN action_logs l\n              ON l.action_id = a.id\n             AND l.user_id = $3\n             AND l.log_date = d.stat_date\n            GROUP BY g.id, g.title, g.color_hex, g.is_archived, g.created_at, d.stat_date\n        ),\n        overall_day AS (\n            SELECT\n                NULL::uuid AS goal_id,\n                ''::text AS goal_title,\n                ''::text AS goal_color,\n                NULL::timestamptz AS goal_created_at,\n                d.stat_date,\n                COALESCE(SUM(p.planned_minutes), 0)::integer AS planned_minutes,\n                COALESCE(SUM(p.done_minutes), 0)::integer AS done_minutes\n            FROM days d\n            LEFT JOIN per_goal_day p ON p.stat_date = d.stat_date\n            GROUP BY d.stat_date\n        ),\n        active_goal_day AS (\n            SELECT\n                goal_id,\n                goal_title,\n                goal_color,\n                goal_created_at,\n                stat_date,\n                planned_minutes,\n                done_minutes\n            FROM per_goal_day\n            WHERE goal_is_archived = FALSE\n        ),\n        combined AS (\n            SELECT * FROM overall_day\n            UNION ALL\n            SELECT * FROM active_goal_day\n        )\n        SELECT\n            goal_id,\n            goal_title AS \"goal_title!\",\n            goal_color AS \"goal_color!\",\n            stat_date AS \"stat_date!\",\n            planned_minutes AS \"planned_minutes!\",\n            done_minutes AS \"done_minutes!\"\n        FROM combined\n        ORDER BY (goal_id IS NOT NULL) ASC, goal_created_at ASC, goal_id ASC, stat_date ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "goal_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "goal_title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "goal_color!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "stat_date!",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 4,
+        "name": "planned_minutes!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "done_minutes!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Date",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "604c41f6456a02b376bc98b398667720b7854c127f8dc72f2db49c9bd526cc3a"
+}
