@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo } from "react";
 import { useReducedMotion } from "motion/react";
 import { Lock } from "lucide-react";
@@ -241,9 +242,20 @@ export function TrajectoryChart({
           />
         </div>
       ) : goals.length === 0 ? (
-        <p className="text-sm text-[var(--text-muted)] py-8 text-center">
-          Create a goal and daily action on the Goals tab to track your trajectory.
-        </p>
+        <div
+          className="py-8 text-center space-y-3"
+          data-testid="trajectory-empty-state"
+        >
+          <p className="text-sm text-[var(--text-muted)]">
+            Add a goal with + Goal on the Today screen.
+          </p>
+          <Link
+            href="/today"
+            className="inline-flex items-center justify-center rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+          >
+            Add a goal
+          </Link>
+        </div>
       ) : !hasAnyPlanned && chartRows.length === 0 ? (
         <p className="text-sm text-[var(--text-muted)] py-8 text-center">
           No planned actions in this window yet.

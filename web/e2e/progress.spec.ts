@@ -10,6 +10,7 @@ const RUN_ID = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
 const FREE_EMAIL = `e2e_progress_free_${RUN_ID}@example.test`;
 const PREM_EMAIL = `e2e_progress_prem_${RUN_ID}@example.test`;
 const ADMIN_EMAIL = `e2e_progress_admin_${RUN_ID}@example.test`;
+const EMPTY_EMAIL = `e2e_progress_empty_${RUN_ID}@example.test`;
 
 function runLocalSql(sql: string): string {
   const hostCheck = process.env.DATABASE_URL || "postgres://postgres:postgres@localhost:5432/onedegree";
@@ -145,6 +146,11 @@ test.describe("Progress page & stats charts", () => {
         FROM admin_goal
         CROSS JOIN (VALUES ('Plan'), ('Execute'), ('Reflect')) AS v(title)
         RETURNING id, user_id, title
+      ),
+      inserted_empty AS (
+        INSERT INTO users (email, password_hash, full_name, timezone, role, is_premium, email_verified_at, created_at)
+        VALUES (${sqlLit(EMPTY_EMAIL)}, ${sqlLit(TEST_PASS_HASH)}, 'Empty Pilot', 'UTC', 'user', FALSE, now(), now() - interval '5 days')
+        RETURNING id
       )
       INSERT INTO action_logs (user_id, action_id, log_date, status, coins_earned)
       SELECT aa.user_id, aa.id, (now()::date - d), 'done', 12
@@ -157,7 +163,7 @@ test.describe("Progress page & stats charts", () => {
 
   test.afterAll(() => {
     runLocalSql(
-      `DELETE FROM users WHERE email IN (${sqlLit(FREE_EMAIL)}, ${sqlLit(PREM_EMAIL)}, ${sqlLit(ADMIN_EMAIL)});`
+      `DELETE FROM users WHERE email IN (${sqlLit(FREE_EMAIL)}, ${sqlLit(PREM_EMAIL)}, ${sqlLit(ADMIN_EMAIL)}, ${sqlLit(EMPTY_EMAIL)});`
     );
   });
 
@@ -336,6 +342,61 @@ test.describe("Progress page & stats charts", () => {
     await expect(page.getByTestId("radar-chart-ready")).toBeVisible({ timeout: 15_000 });
     const prevYear = new Date().getUTCFullYear() - 1;
     await expect(page.getByTestId(`heatmap-year-${prevYear}`)).toBeVisible();
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("Empty state: no goals shows Add a goal link to /today, no Goals tab copy, and Details starts collapsed", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginViaEmailTab(page, EMPTY_EMAIL);
+    await expect(page.getByRole("heading", { name: /You gave/ })).toBeVisible();
+    consoleErrors.length = 0;
+    pageErrors.length = 0;
+
+    await page.getByRole("link", { name: "Progress" }).click();
+    await page.waitForURL(/\/progress/);
+
+    // Trajectory empty state copy + "Add a goal" link to /today
+    const emptyState = page.getByTestId("trajectory-empty-state");
+    await expect(emptyState).toBeVisible({ timeout: 15_000 });
+    await expect(emptyState).toContainText("Add a goal with + Goal on the Today screen.");
+    const addGoalLink = emptyState.getByRole("link", { name: "Add a goal" });
+    await expect(addGoalLink).toBeVisible();
+    await expect(addGoalLink).toHaveAttribute("href", "/today");
+
+    // Details starts collapsed & headings inside it are hidden until expanded
+    const detailsToggle = page.getByTestId("progress-details-toggle");
+    await expect(detailsToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByRole("heading", { name: "7-Day Habit Grid" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Coin Ledger" })).toHaveCount(0);
+    await expect(page.locator("body")).not.toContainText(/Goals tab/i);
+
+    // Keyboard toggle opens Details & shows habit-grid empty state with Today CTA
+    await detailsToggle.focus();
+    await page.keyboard.press("Enter");
+    await expect(detailsToggle).toHaveAttribute("aria-expanded", "true");
+    const gridEmpty = page.getByTestId("habit-grid-empty-state");
+    await expect(gridEmpty).toBeVisible({ timeout: 10_000 });
+    await expect(gridEmpty).toContainText("Add a goal with + Goal on the Today screen.");
+    await expect(gridEmpty.getByRole("link", { name: "Add a goal" })).toHaveAttribute(
+      "href",
+      "/today"
+    );
+    await expect(page.locator("body")).not.toContainText(/Goals tab/i);
+
+    // Clicking "Add a goal" navigates to /today
+    await addGoalLink.click();
+    await page.waitForURL(/\/today/);
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
