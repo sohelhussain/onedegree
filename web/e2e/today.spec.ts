@@ -2,6 +2,7 @@ import { expect, Page, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { openAvatarSheet } from "./toast-helpers";
 
 const OUTBOX_PATH =
   process.env.MAIL_OUTBOX_PATH || "/tmp/onedegree-mail-outbox.jsonl";
@@ -394,7 +395,7 @@ test.describe("Today screen v2 e2e", () => {
 
     // 11. Desktop 1280x800 layout + Avatar Sheet + Sound switch
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.getByTestId("avatar-sheet-trigger").click();
+    await openAvatarSheet(page);
     await expect(page.getByTestId("avatar-sheet")).toBeVisible();
     await expect(page.getByTestId("sheet-user-name")).toHaveText("Pilot Tester");
     await expect(page.getByTestId("sheet-user-email")).toHaveText(email);
@@ -468,8 +469,12 @@ test.describe("Today screen v2 e2e", () => {
       alarmAudioCheck.sharedId,
     ]);
 
-    // 13. Logout clears countdown and alarmed keys from localStorage
-    await page.getByTestId("avatar-sheet-trigger").click();
+    // 13. Dismiss active 30s alarm toast (frozen under page.clock), then logout clears countdown keys
+    await page
+      .locator("[data-sonner-toast]")
+      .getByRole("button", { name: "Stop alarm" })
+      .click();
+    await openAvatarSheet(page);
     await page.getByTestId("sheet-signout-button").click();
     await page.waitForURL(/\/login/);
     const leftoverCountdownKeys = await page.evaluate(() =>

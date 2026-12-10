@@ -1,6 +1,7 @@
 import { test, expect, Page, BrowserContext, Locator } from "@playwright/test";
 import fs from "node:fs";
 import crypto from "node:crypto";
+import { openAvatarSheet } from "./toast-helpers";
 
 async function fillField(locator: Locator, value: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -416,7 +417,7 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     expect(verifySetCookie).toContain("Path=/v1/auth");
 
     // 5. Log out and sign in cleanly -> lands back in /today shell
-    await page.getByTestId("avatar-sheet-trigger").click();
+    await openAvatarSheet(page);
     await expect(page.getByTestId("sheet-user-name")).toHaveText("QA Runner");
     await page.getByTestId("sheet-signout-button").click();
     await page.waitForURL(/\/login/);
@@ -475,7 +476,7 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await page.waitForURL(/\/today/);
 
     // 8. Logout via avatar sheet -> Back button shows no user data
-    await page.getByTestId("avatar-sheet-trigger").click();
+    await openAvatarSheet(page);
     await expect(page.getByTestId("sheet-user-name")).toHaveText("QA Runner");
     await page.getByTestId("sheet-signout-button").click();
     await page.waitForURL(/\/login/);
@@ -509,7 +510,7 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await page.waitForURL(/\/check-email/);
     const { entry: verMail } = await waitForOutboxEntry(email, "verification", startIdx);
     await confirmEmailVerification(page, verMail.url, password);
-    await page.getByTestId("avatar-sheet-trigger").click();
+    await openAvatarSheet(page);
     await page.getByTestId("sheet-signout-button").click();
     await page.waitForURL(/\/login/);
 
@@ -654,7 +655,7 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     expect(dialogFired).toBe(false);
     expect(blockedUrls.some((u) => u.includes("evil.example"))).toBe(false);
 
-    await page.getByTestId("avatar-sheet-trigger").click();
+    await openAvatarSheet(page);
     await expect(page.getByTestId("sheet-user-name")).toHaveText(xssName);
     await page.screenshot({ path: "/tmp/pw-xss-check.png", fullPage: true });
 
@@ -856,7 +857,7 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await pageB.getByRole("button", { name: "Verify email" }).click();
     await pageB.waitForURL(/\/today/);
     await expect(pageB.getByTestId("you-gave-heading")).toBeVisible();
-    await pageB.getByTestId("avatar-sheet-trigger").click();
+    await openAvatarSheet(pageB);
     await expect(pageB.getByTestId("sheet-user-name")).toHaveText(attackerName);
     expect(dialogFired).toBe(false);
     const xssTriggered = await pageB.evaluate(
@@ -939,7 +940,7 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await page.waitForURL(/\/check-email/);
     const { entry: verMail } = await waitForOutboxEntry(email, "verification", startIdx);
     await confirmEmailVerification(page, verMail.url, password);
-    await page.getByTestId("avatar-sheet-trigger").click();
+    await openAvatarSheet(page);
     await page.getByTestId("sheet-signout-button").click();
     await page.waitForURL(/\/login/);
 
@@ -980,7 +981,26 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.waitForURL(/\/today/);
 
-    await page.getByTestId("avatar-sheet-trigger").click();
+    // At 390x844 mobile viewport, verify the settled login toast clears below the header avatar button
+    const loginToast = page.locator("[data-sonner-toast][data-mounted='true']").first();
+    await expect(loginToast).toBeVisible();
+    await expect(async () => {
+      const toastBox = await loginToast.boundingBox();
+      const avatarBox = await page.getByTestId("avatar-sheet-trigger").boundingBox();
+      expect(toastBox).not.toBeNull();
+      expect(avatarBox).not.toBeNull();
+      if (toastBox && avatarBox) {
+        const intersects =
+          toastBox.x < avatarBox.x + avatarBox.width &&
+          toastBox.x + toastBox.width > avatarBox.x &&
+          toastBox.y < avatarBox.y + avatarBox.height &&
+          toastBox.y + toastBox.height > avatarBox.y;
+        expect(intersects).toBe(false);
+        expect(toastBox.y).toBeGreaterThanOrEqual(avatarBox.y + avatarBox.height);
+      }
+    }).toPass({ timeout: 3_000 });
+
+    await openAvatarSheet(page);
     await page.getByTestId("sheet-signout-button").click();
     await page.waitForURL(/\/login/);
     await expect(page.getByTestId("stub-gsi-button")).toBeVisible();
