@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COUNT(da.id)::bigint AS \"active_actions!\",\n               COALESCE(SUM(da.coin_reward), 0)::bigint AS \"planned_coins!\"\n        FROM daily_actions da\n        INNER JOIN goals g ON g.id = da.goal_id AND g.is_archived = FALSE\n        WHERE da.user_id = $1 AND da.is_archived = FALSE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "active_actions!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "planned_coins!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "b466d70299a09510de5cd14d5db5cea4d9e0f2ed81e3aa896cb1baad7da54ea8"
+}

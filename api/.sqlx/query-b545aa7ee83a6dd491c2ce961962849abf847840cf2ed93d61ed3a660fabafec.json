@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT rr.id, rr.reward_id, rr.coins_spent, rr.idempotency_key, rr.redeemed_at,\n               r.title AS reward_name, r.category\n        FROM reward_redemptions rr\n        INNER JOIN rewards r ON r.id = rr.reward_id\n        WHERE rr.user_id = $1 AND rr.idempotency_key = $2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "reward_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "coins_spent",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "idempotency_key",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "redeemed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "reward_name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 6,
+        "name": "category",
+        "type_info": "Varchar"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b545aa7ee83a6dd491c2ce961962849abf847840cf2ed93d61ed3a660fabafec"
+}
