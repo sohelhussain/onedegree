@@ -538,5 +538,181 @@ test.describe("Today screen v2 e2e", () => {
   });
 });
 
+test.describe("Today countdown persistence and confirmation regressions", () => {
+  const RUN_ID = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+  const EMAIL = `e2e_countdown_${RUN_ID}@example.test`;
+  const PASS_PLAIN = "ProgressPass123!";
+  const PASS_HASH =
+    "$argon2id$v=19$m=19456,t=2,p=1$0ox3Wm9o8Po4M9tRz4Xy/A$cgl7TmgQmzwFiqJda5DZx9+5YN/zRKHkzkKZmBjLfAE";
+
+  test.beforeAll(() => {
+    const safeEmail = EMAIL.replace(/'/g, "''");
+    runLocalSql(`
+      WITH u AS (
+        INSERT INTO users (email, password_hash, full_name, timezone, role, is_premium, email_verified_at)
+        VALUES ('${safeEmail}', '${PASS_HASH}', 'Countdown Pilot', 'UTC', 'user', FALSE, now())
+        RETURNING id
+      ),
+      g1 AS (
+        INSERT INTO goals (user_id, title, color_hex)
+        SELECT id, 'Focus Alpha', '#10b981' FROM u
+        RETURNING id, user_id
+      ),
+      g2 AS (
+        INSERT INTO goals (user_id, title, color_hex)
+        SELECT id, 'Focus Beta', '#3b82f6' FROM u
+        RETURNING id, user_id
+      )
+      INSERT INTO daily_actions (goal_id, user_id, title, duration_minutes, coin_reward)
+      SELECT g1.id, g1.user_id, 'Habit Alpha', 15, 10 FROM g1
+      UNION ALL
+      SELECT g2.id, g2.user_id, 'Habit Beta', 10, 5 FROM g2;
+    `);
+  });
+
+  test.afterAll(() => {
+    const safeEmail = EMAIL.replace(/'/g, "''");
+    runLocalSql(`DELETE FROM users WHERE email = '${safeEmail}';`);
+  });
+
+  test("timer stays in pressed row, survives tabs/chips/reload/visibility, asks before stopping, and clears on delete/tear", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+
+    await page.clock.install({ time: new Date("2026-12-10T10:00:00Z") });
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    await page.goto("/login");
+    await page.getByRole("tab", { name: "Email" }).click();
+    await page.locator("#login-email").fill(EMAIL);
+    await page.locator("#login-password").fill(PASS_PLAIN);
+    await page.locator('form button[type="submit"]').click();
+    await page.waitForURL(/\/today/, { timeout: 15_000 });
+
+    const rowAlpha = page.locator('[data-testid^="habit-row-"]', { hasText: "Habit Alpha" });
+    const rowBeta = page.locator('[data-testid^="habit-row-"]', { hasText: "Habit Beta" });
+    await expect(rowAlpha).toBeVisible();
+    await expect(rowBeta).toBeVisible();
+    consoleErrors.length = 0;
+
+    const betaTimerBtn = rowBeta.locator('[data-testid^="countdown-btn-"]');
+    const alphaTimerBtn = rowAlpha.locator('[data-testid^="countdown-btn-"]');
+    const betaActionId = (await betaTimerBtn.getAttribute("data-testid"))!.replace("countdown-btn-", "");
+
+    // 1. Rapid double tap on Start triggers one countdown in Beta only
+    await betaTimerBtn.dblclick();
+    await expect(betaTimerBtn).toContainText("10 min left");
+    await expect(alphaTimerBtn).not.toContainText("min left");
+    await expect(alphaTimerBtn).toHaveAttribute("aria-label", "Start countdown for Habit Alpha");
+
+    const storedInitial = await page.evaluate(() => {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k?.startsWith("onedegree_active_countdown:")) {
+          return JSON.parse(localStorage.getItem(k) || "null");
+        }
+      }
+      return null;
+    });
+    expect(storedInitial?.actionId).toBe(betaActionId);
+    const originalEndMs: number = storedInitial.endTimeMs;
+
+    // 2. Advance 3 min -> shows 7 min left, and survives todo tab, goal chip, visibilitychange, and reload
+    await page.clock.runFor(3 * 60_000);
+    await expect(betaTimerBtn).toContainText("7 min left");
+
+    await page.getByTestId("todos-tab-tomorrow").click();
+    await page.getByTestId("todos-tab-today").click();
+    await page.getByRole("button", { name: /Focus Beta/i }).first().click();
+    await page.getByTestId("goal-chips").locator("button").first().click();
+
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await expect(betaTimerBtn).toContainText("7 min left");
+
+    await page.reload();
+    await expect(rowBeta).toBeVisible();
+    await expect(betaTimerBtn).toContainText("7 min left");
+
+    const storedAfterReload = await page.evaluate(() => {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k?.startsWith("onedegree_active_countdown:")) {
+          return JSON.parse(localStorage.getItem(k) || "null");
+        }
+      }
+      return null;
+    });
+    expect(storedAfterReload?.endTimeMs).toBe(originalEndMs);
+
+    // 3. Pressing a running timer asks "Stop this countdown?" and Keep running preserves endTimeMs
+    await betaTimerBtn.click();
+    await expect(page.getByTestId("stop-countdown-dialog")).toBeVisible();
+    await expect(page.getByText("Stop this countdown?")).toBeVisible();
+    await page.getByTestId("keep-countdown-running").click();
+    await expect(betaTimerBtn).toContainText("7 min left");
+
+    // 4. Starting Alpha while Beta is running prompts to replace
+    await alphaTimerBtn.click();
+    await expect(page.getByTestId("switch-countdown-dialog")).toBeVisible();
+    await page.getByRole("button", { name: "Keep current" }).click();
+    await expect(betaTimerBtn).toContainText("7 min left");
+
+    // 5. Confirming Stop clears Beta countdown cleanly
+    await betaTimerBtn.click();
+    await page.getByTestId("confirm-stop-countdown").click();
+    await expect(betaTimerBtn).not.toContainText("min left");
+    await expect(betaTimerBtn).toHaveAttribute("aria-label", "Start countdown for Habit Beta");
+
+    // 6. Start again on Beta, then Delete Beta -> clears saved countdown
+    await betaTimerBtn.click();
+    await expect(betaTimerBtn).toContainText("10 min left");
+    await page.getByRole("button", { name: /^Delete Habit Beta$/ }).click();
+    await page.getByTestId("delete-confirm-submit").click();
+    await expect(rowBeta).toHaveCount(0);
+
+    const storedAfterDelete = await page.evaluate(() => {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k?.startsWith("onedegree_active_countdown:")) {
+          return JSON.parse(localStorage.getItem(k) || "null");
+        }
+      }
+      return null;
+    });
+    expect(storedAfterDelete).toBeNull();
+
+    // 7. Start on Alpha then tear Alpha via keyboard -> clears saved countdown
+    const alphaActionId = (await alphaTimerBtn.getAttribute("data-testid"))!.replace("countdown-btn-", "");
+    await alphaTimerBtn.click();
+    await expect(alphaTimerBtn).toContainText("15 min left");
+    const tearBtn = page.getByTestId(`habit-tear-${alphaActionId}`);
+    await tearBtn.focus();
+    await page.keyboard.press("Enter");
+    await expect(rowAlpha).toHaveCount(0);
+
+    const storedAfterTear = await page.evaluate(() => {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k?.startsWith("onedegree_active_countdown:")) {
+          return JSON.parse(localStorage.getItem(k) || "null");
+        }
+      }
+      return null;
+    });
+    expect(storedAfterTear).toBeNull();
+
+    // Clean check with toast helper
+    await openAvatarSheet(page);
+    await page.keyboard.press("Escape");
+    expect(consoleErrors).toEqual([]);
+  });
+});
+
 // Keep API_BASE referenced cleanly if unused
 void API_BASE;
