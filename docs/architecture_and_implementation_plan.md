@@ -65,7 +65,8 @@ onedegree/
 │   │   ├── 20261112000004_create_coins_and_rewards.sql
 │   │   ├── 20261112000005_create_trigger_logs.sql
 │   │   ├── 20261113000001_add_auth_roles_durations_and_tokens.sql
-│   │   └── 20261128000001_create_pending_registrations.sql
+│   │   ├── 20261128000001_create_pending_registrations.sql
+│   │   └── 20261210000001_rewards_categories_and_idempotency.sql
 │   └── src/
 │       ├── lib.rs                 # Library exports & router assembly
 │       ├── main.rs                # Entrypoint, database connection & migrations
@@ -83,7 +84,8 @@ onedegree/
 │       │   ├── mod.rs
 │       │   ├── auth.rs            # Google, Register, Login, Verify, Reset, Refresh
 │       │   ├── home.rs            # GET /v1/home (planned vs completed minutes)
-│       │   └── me.rs              # GET / PATCH /v1/me (timezone, profile, role, premium)
+│       │   ├── me.rs              # GET / PATCH /v1/me (timezone, profile, role, premium)
+│       │   └── rewards.rs         # Rewards catalog, price suggestion & idempotent redeem
 │       └── models.rs              # Domain structs, DTOs & DB row mappings
 ├── web/                           # Next.js 16 Frontend
 │   ├── package.json
@@ -215,14 +217,17 @@ onedegree/
 - `rewards`:
   - `id`: `UUID PRIMARY KEY DEFAULT gen_random_uuid()`
   - `user_id`: `UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE`
-  - `title`: `VARCHAR(255) NOT NULL`
-  - `coin_cost`: `INTEGER NOT NULL CHECK (coin_cost > 0)`
-  - `is_archived`: `BOOLEAN NOT NULL DEFAULT FALSE`
-  - `created_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
+  - `name` (`title`): `VARCHAR(60) NOT NULL`
+  - `category`: `VARCHAR(32) NOT NULL DEFAULT 'custom'` (`'food'`, `'fun'`, `'shopping'`, `'rest'`, `'custom'`)
+  - `price` (`coin_cost`): `INTEGER NOT NULL CHECK (price BETWEEN 1 AND 50000)`
+  - `archived_at` (`TIMESTAMPTZ NULL`) & `is_archived` (`BOOLEAN NOT NULL DEFAULT FALSE`)
+  - `created_at` & `updated_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
 - `reward_redemptions`:
   - `id`: `UUID PRIMARY KEY DEFAULT gen_random_uuid()`
-  - `reward_id`: `UUID NOT NULL REFERENCES rewards(id) ON DELETE CASCADE`
-  - `coins_spent`: `INTEGER NOT NULL`
+  - `user_id`: `UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE`
+  - `reward_id`: `UUID NOT NULL REFERENCES rewards(id) ON DELETE RESTRICT`
+  - `cost_at_time` (`coins_spent`): `INTEGER NOT NULL`
+  - `idempotency_key`: `UUID NOT NULL` with `UNIQUE (user_id, idempotency_key)`
   - `redeemed_at`: `TIMESTAMPTZ NOT NULL DEFAULT now()`
 
 ---
@@ -264,6 +269,13 @@ onedegree/
    - **Daily Score**: `done_minutes / planned_minutes` across actions active on that local calendar day (`created_at <= day` and not archived on or before `day`); `NULL` when `planned_minutes = 0`. Current `daily_actions.duration_minutes` applies retroactively (snapshots tracked separately).
    - **Streak Rule**: a day qualifies when `done_minutes >= 50%` of `planned_minutes`; a day with `planned_minutes = 0` is a rest day (neither increments nor breaks the streak), and an incomplete today does not break yesterday's active streak.
    - **Plan Limits**: single requests are capped at 366 days; Free users are server-clamped to a rolling 365-day window (`history_limited: true`, `earliest_available`) and receive HTTP `403 PREMIUM_REQUIRED` with no stats payload on All-goals `/v1/stats/daily` (omitted `goal_id`) and `/v1/stats/radar`. Premium & Admin (`has_premium`) unlock full account history, multi-goal trajectory, action radar (requiring ≥ 3 active actions), and past heatmap years.
+8. **Rewards & Idempotent Redemption (`/v1/rewards/*`)**:
+   - Active rewards support categories (`food`, `fun`, `shopping`, `rest`, `custom`), trimmed plain-text names (1–60 chars, no control chars), archive-only deletion, and price bounds: minimum `round_up_to_5(1.5 * planned_daily_coins)` (default `10` with no actions), max `50000`.
+   - `FREE_MAX_ACTIVE_REWARDS = 5` for Free accounts (`403 REWARD_LIMIT_REACHED`); unlimited for `has_premium`.
+   - Price suggestion averages daily earned coins over the last 14 days (fallback `60%` of planned daily coins when `< 3` days of credit data), returning `small` (3d), `medium` (6d), and `big` (20d) rounded to nearest 5 and `>= minimum`.
+   - `POST /v1/rewards/{id}/redeem` requires a UUID `Idempotency-Key` header, forbids any request body, locks `users FOR UPDATE`, reads server price in-transaction, refuses insufficient balance with `409 INSUFFICIENT_COINS`, writes `reward_redemptions` (`cost_at_time`) + `'reward_redeem'` ledger debit, and returns `replayed: true` on key reuse without double charging. Create and redeem are rate-limited to `60/min` per user.
+9. **Today Countdown Timers**:
+   - Only one countdown runs at a time (`endTimeMs = now + duration * 60_000` written once per start), persists in the pressed action row across reloads, chip/tab switches, and visibility changes, confirms before stopping or switching, and clears on habit tear or deletion.
 
 ---
 
@@ -287,4 +299,11 @@ onedegree/
 | `GET` | `/v1/stats/goals` | Goal chips 30-day averages, today score & current/longest streak | Yes |
 | `GET` | `/v1/stats/radar` | Per-action 30-day completion rates & weakest action (Premium) | Yes |
 | `GET` | `/v1/stats/heatmap` | All-goals daily intensity levels (`0..4`; clamped to 365d for Free) | Yes |
+| `GET` | `/v1/rewards` | List active user rewards with affordability & coin balance | Yes |
+| `POST` | `/v1/rewards` | Create reward (max 5 active for Free; 60/min rate limit) | Yes |
+| `PATCH` | `/v1/rewards/{id}` | Edit reward name, category, or price | Yes |
+| `POST` | `/v1/rewards/{id}/archive` | Soft-archive reward (redemptions preserved) | Yes |
+| `POST` | `/v1/rewards/{id}/redeem` | Transactional, `Idempotency-Key`-guarded coin redemption (60/min) | Yes |
+| `GET` | `/v1/rewards/redemptions` | Paginated reward redemption history | Yes |
+| `GET` | `/v1/rewards/price-suggestion` | 14-day effort-based Small/Medium/Big price suggestions & minimum | Yes |
 | `GET` | `/v1/swagger-ui` | Interactive OpenAPI documentation | No |

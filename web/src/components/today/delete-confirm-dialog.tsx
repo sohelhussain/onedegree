@@ -11,7 +11,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-export type DeleteTargetKind = "goal" | "action" | "to-do";
+export type DeleteTargetKind = "goal" | "action" | "to-do" | "reward";
 
 interface DeleteConfirmDialogProps {
   open: boolean;
@@ -28,6 +28,11 @@ export function DeleteConfirmDialog({
   onOpenChange,
   onConfirm,
 }: DeleteConfirmDialogProps) {
+  const description =
+    kind === "reward"
+      ? "It leaves your list. Your past redemptions stay in your history."
+      : `${itemTitle ? `"${itemTitle}" leaves your list. ` : "It leaves your list. "}Your past progress stays in your history.`;
+
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent data-testid="delete-confirm-dialog">
@@ -35,10 +40,7 @@ export function DeleteConfirmDialog({
           <AlertDialogTitle>
             Delete this {kind}?
           </AlertDialogTitle>
-          <AlertDialogDescription>
-            {itemTitle ? `"${itemTitle}" leaves your list. ` : "It leaves your list. "}
-            Your past progress stays in your history.
-          </AlertDialogDescription>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel autoFocus data-testid="delete-confirm-cancel">
