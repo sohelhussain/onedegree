@@ -50,7 +50,13 @@ export default function RootLayout({
       >
         <AuthProvider>
           {children}
-          <Toaster position="top-center" richColors theme="dark" />
+          <Toaster
+            position="top-center"
+            offset={{ top: "calc(4.75rem + env(safe-area-inset-top))" }}
+            mobileOffset={{ top: "calc(4.75rem + env(safe-area-inset-top))" }}
+            richColors
+            theme="dark"
+          />
         </AuthProvider>
       </body>
     </html>
