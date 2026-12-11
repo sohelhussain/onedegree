@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT COUNT(*)::bigint as \"count!\"\n            FROM rewards\n            WHERE user_id = $1 AND archived_at IS NULL AND is_archived = FALSE\n            ",
+  "query": "\n            SELECT COUNT(*)::bigint as \"count!\"\n            FROM rewards\n            WHERE user_id = $1 AND archived_at IS NULL\n            ",
   "describe": {
     "columns": [
       {
@@ -18,5 +18,5 @@
       null
     ]
   },
-  "hash": "edbae41262ab539ad173d6980376ca920486e9b47c621436ca1179019866cf34"
+  "hash": "901461cf04fdffd83a79ddedbbdc588efcc0ba1719dacb060e2aae4ff7b3bc36"
 }

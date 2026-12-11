@@ -154,7 +154,7 @@ pub async fn list_rewards(
         r#"
         SELECT id, title, category, coin_cost, archived_at, created_at, updated_at
         FROM rewards
-        WHERE user_id = $1 AND archived_at IS NULL AND is_archived = FALSE
+        WHERE user_id = $1 AND archived_at IS NULL
         ORDER BY created_at DESC, id DESC
         "#,
         auth_user.id
@@ -296,7 +296,7 @@ pub async fn create_reward(
             r#"
             SELECT COUNT(*)::bigint as "count!"
             FROM rewards
-            WHERE user_id = $1 AND archived_at IS NULL AND is_archived = FALSE
+            WHERE user_id = $1 AND archived_at IS NULL
             "#,
             auth_user.id
         )
@@ -373,7 +373,7 @@ pub async fn update_reward(
         r#"
         SELECT id
         FROM rewards
-        WHERE id = $1 AND user_id = $2 AND archived_at IS NULL AND is_archived = FALSE
+        WHERE id = $1 AND user_id = $2 AND archived_at IS NULL
         FOR UPDATE
         "#,
         reward_id,
@@ -445,7 +445,7 @@ pub async fn archive_reward(
         SET is_archived = TRUE,
             archived_at = COALESCE(archived_at, now()),
             updated_at = now()
-        WHERE id = $1 AND user_id = $2 AND archived_at IS NULL AND is_archived = FALSE
+        WHERE id = $1 AND user_id = $2 AND archived_at IS NULL
         RETURNING id, title, category, coin_cost, archived_at, created_at, updated_at
         "#,
         reward_id,
@@ -563,7 +563,7 @@ pub async fn redeem_reward(
         r#"
         SELECT id, title, category, coin_cost
         FROM rewards
-        WHERE id = $1 AND user_id = $2 AND archived_at IS NULL AND is_archived = FALSE
+        WHERE id = $1 AND user_id = $2 AND archived_at IS NULL
         FOR UPDATE
         "#,
         reward_id,

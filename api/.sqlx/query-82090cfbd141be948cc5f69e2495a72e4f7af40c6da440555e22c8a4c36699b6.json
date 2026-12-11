@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id\n        FROM rewards\n        WHERE id = $1 AND user_id = $2 AND archived_at IS NULL AND is_archived = FALSE\n        FOR UPDATE\n        ",
+  "query": "\n        SELECT id\n        FROM rewards\n        WHERE id = $1 AND user_id = $2 AND archived_at IS NULL\n        FOR UPDATE\n        ",
   "describe": {
     "columns": [
       {
@@ -19,5 +19,5 @@
       false
     ]
   },
-  "hash": "0248a98f3b984f492a5b3287c780ff8a87a6500c9b362c351810ae0cf5cc2b01"
+  "hash": "82090cfbd141be948cc5f69e2495a72e4f7af40c6da440555e22c8a4c36699b6"
 }

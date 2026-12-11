@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, title, category, coin_cost, archived_at, created_at, updated_at\n        FROM rewards\n        WHERE user_id = $1 AND archived_at IS NULL AND is_archived = FALSE\n        ORDER BY created_at DESC, id DESC\n        ",
+  "query": "\n        UPDATE rewards\n        SET is_archived = TRUE,\n            archived_at = COALESCE(archived_at, now()),\n            updated_at = now()\n        WHERE id = $1 AND user_id = $2 AND archived_at IS NULL\n        RETURNING id, title, category, coin_cost, archived_at, created_at, updated_at\n        ",
   "describe": {
     "columns": [
       {
@@ -41,6 +41,7 @@
     ],
     "parameters": {
       "Left": [
+        "Uuid",
         "Uuid"
       ]
     },
@@ -54,5 +55,5 @@
       false
     ]
   },
-  "hash": "d5e5acffb65c0d3755e006d08436aea5d2ad46f5bd2d460bd47969fd5cc9f664"
+  "hash": "a046819d0792a7f947efedc581611ca04ba62c16a475836bfa43b3f91a87239a"
 }

@@ -8,7 +8,7 @@ pub mod routes;
 
 use axum::{
     Json, Router,
-    extract::Extension,
+    extract::{DefaultBodyLimit, Extension},
     http::{HeaderName, HeaderValue, Method, header},
     routing::{get, post},
 };
@@ -309,7 +309,7 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
         )
         .route(
             "/v1/rewards/{id}/redeem",
-            post(routes::rewards::redeem_reward),
+            post(routes::rewards::redeem_reward).layer(DefaultBodyLimit::max(1024)),
         )
         .merge(SwaggerUi::new("/v1/swagger-ui").url("/v1/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(Extension(app_state))

@@ -367,16 +367,28 @@ async fn test_rewards_free_limit_5_and_premium_admin_unlimited() {
     assert_eq!(status6, StatusCode::FORBIDDEN);
     assert_eq!(body6["error"]["code"], "REWARD_LIMIT_REACHED");
 
-    // Archiving one frees up a slot for the free user
-    let (arch_status, _) = send_json(
+    // Archiving one sets both is_archived and archived_at, and frees a slot for the free user
+    let arch_id = first_id.unwrap();
+    let (arch_status, arch_body) = send_json(
         &app,
         "POST",
-        &format!("/v1/rewards/{}/archive", first_id.unwrap()),
+        &format!("/v1/rewards/{arch_id}/archive"),
         &free_tok,
         None,
     )
     .await;
     assert_eq!(arch_status, StatusCode::OK);
+    assert!(arch_body["archived_at"].is_string());
+
+    let arch_row = sqlx::query!(
+        "SELECT is_archived, archived_at FROM rewards WHERE id = $1",
+        arch_id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(arch_row.is_archived);
+    assert!(arch_row.archived_at.is_some());
 
     let (status_after, _) = send_json(
         &app,
@@ -530,6 +542,18 @@ async fn test_rewards_validation_bounds_xss_and_unknown_fields() {
     let key2 = Uuid::new_v4().to_string();
     let (st_body_empty_json, _) = send_redeem(&app, rid, &tok, Some(&key2), Some("{}")).await;
     assert_eq!(st_body_empty_json, StatusCode::BAD_REQUEST);
+
+    // Body > 1 KB on redeem is rejected with 413 Payload Too Large before reading into handler
+    let key_large = Uuid::new_v4().to_string();
+    let large_body = format!(r#"{{"pad":"{}"}}"#, "x".repeat(1500));
+    let (st_large_body, _) =
+        send_redeem(&app, rid, &tok, Some(&key_large), Some(&large_body)).await;
+    assert_eq!(st_large_body, StatusCode::PAYLOAD_TOO_LARGE);
+    let bal_after_large = sqlx::query_scalar!("SELECT coin_balance FROM users WHERE id = $1", u.id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(bal_after_large, 100);
 
     // Missing or invalid Idempotency-Key rejected
     let (st_no_key, _) = send_redeem(&app, rid, &tok, None, None).await;
