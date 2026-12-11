@@ -669,9 +669,37 @@ test.describe("Today countdown persistence and confirmation regressions", () => 
     await expect(betaTimerBtn).not.toContainText("min left");
     await expect(betaTimerBtn).toHaveAttribute("aria-label", "Start countdown for Habit Beta");
 
-    // 6. Start again on Beta, then Delete Beta -> clears saved countdown
+    // 6. One tap on Beta runs the start handler / writes countdown storage exactly once and never triggers tear
+    await page.evaluate(() => {
+      (window as unknown as { __cdSetCalls?: number }).__cdSetCalls = 0;
+      const origSet = Storage.prototype.setItem;
+      if (!(window as unknown as { __cdWrapped?: boolean }).__cdWrapped) {
+        (window as unknown as { __cdWrapped?: boolean }).__cdWrapped = true;
+        Storage.prototype.setItem = function (k: string, v: string) {
+          if (k.startsWith("onedegree_active_countdown:")) {
+            (window as unknown as { __cdSetCalls: number }).__cdSetCalls += 1;
+          }
+          return origSet.call(this, k, v);
+        };
+      }
+    });
+    let tearRequests = 0;
+    const tearWatcher = (req: { url: () => string; method: () => string }) => {
+      if (req.url().includes("/tick") && req.method() === "PUT") {
+        tearRequests += 1;
+      }
+    };
+    page.on("request", tearWatcher);
     await betaTimerBtn.click();
     await expect(betaTimerBtn).toContainText("10 min left");
+    const oneTapCount = await page.evaluate(
+      () => (window as unknown as { __cdSetCalls?: number }).__cdSetCalls ?? 0
+    );
+    expect(oneTapCount).toBe(1);
+    expect(tearRequests).toBe(0);
+    page.off("request", tearWatcher);
+
+    // Delete Beta -> clears saved countdown
     await page.getByRole("button", { name: /^Delete Habit Beta$/ }).click();
     await page.getByTestId("delete-confirm-submit").click();
     await expect(rowBeta).toHaveCount(0);

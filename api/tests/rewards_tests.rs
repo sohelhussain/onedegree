@@ -208,6 +208,131 @@ async fn send_redeem(
 }
 
 #[tokio::test]
+async fn test_rewards_cors_preflight_all_routes_and_foreign_origin() {
+    let (app, _state) = setup_test_app().await;
+    let dummy_id = Uuid::new_v4();
+    let cases = [
+        ("GET", "/v1/rewards".to_string(), "authorization"),
+        (
+            "POST",
+            "/v1/rewards".to_string(),
+            "authorization,content-type",
+        ),
+        (
+            "PATCH",
+            format!("/v1/rewards/{dummy_id}"),
+            "authorization,content-type",
+        ),
+        (
+            "POST",
+            format!("/v1/rewards/{dummy_id}/archive"),
+            "authorization",
+        ),
+        (
+            "POST",
+            format!("/v1/rewards/{dummy_id}/redeem"),
+            "authorization,idempotency-key",
+        ),
+        (
+            "GET",
+            "/v1/rewards/redemptions".to_string(),
+            "authorization",
+        ),
+        (
+            "GET",
+            "/v1/rewards/price-suggestion".to_string(),
+            "authorization",
+        ),
+    ];
+
+    for (req_method, path, req_headers) in &cases {
+        let allowed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::OPTIONS)
+                    .uri(path)
+                    .header(ORIGIN, "http://localhost:3000")
+                    .header(ACCESS_CONTROL_REQUEST_METHOD, *req_method)
+                    .header(ACCESS_CONTROL_REQUEST_HEADERS, *req_headers)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            allowed.status().is_success(),
+            "Allowed preflight failed for {req_method} {path}: {}",
+            allowed.status()
+        );
+        assert_eq!(
+            allowed
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("http://localhost:3000")
+        );
+        assert_eq!(
+            allowed
+                .headers()
+                .get("access-control-allow-credentials")
+                .and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
+        let allow_methods = allowed
+            .headers()
+            .get("access-control-allow-methods")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            allow_methods.contains(req_method),
+            "Missing {req_method} in Allow-Methods '{allow_methods}' for {path}"
+        );
+        let allow_headers = allowed
+            .headers()
+            .get("access-control-allow-headers")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        for expected_hdr in req_headers.split(',') {
+            assert!(
+                allow_headers.contains(expected_hdr),
+                "Missing '{expected_hdr}' in Allow-Headers '{allow_headers}' for {req_method} {path}"
+            );
+        }
+
+        let foreign = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::OPTIONS)
+                    .uri(path)
+                    .header(ORIGIN, "https://evil.example")
+                    .header(ACCESS_CONTROL_REQUEST_METHOD, *req_method)
+                    .header(ACCESS_CONTROL_REQUEST_HEADERS, *req_headers)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            foreign
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none(),
+            "Foreign origin leaked Allow-Origin on {req_method} {path}"
+        );
+        assert!(
+            foreign
+                .headers()
+                .get("access-control-allow-credentials")
+                .is_none(),
+            "Foreign origin leaked Allow-Credentials on {req_method} {path}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_rewards_free_limit_5_and_premium_admin_unlimited() {
     let (app, state) = setup_test_app().await;
     let (free_u, free_tok) = create_test_user(&state, "rew-free", UserRole::User, false, 0).await;
@@ -523,6 +648,17 @@ async fn test_rewards_price_suggestion_math() {
 async fn test_rewards_user_isolation_archive_price_edit_and_negative_balance() {
     let (app, state) = setup_test_app().await;
     let (ua, tok_a) = create_test_user(&state, "rew-a", UserRole::User, false, 100).await;
+    sqlx::query!(
+        r#"
+        INSERT INTO coin_transactions (user_id, amount, ref_type, ref_id, award_date, description)
+        VALUES ($1, 100, 'habit_tick', $2, CURRENT_DATE, 'Initial balance ua')
+        "#,
+        ua.id,
+        Uuid::new_v4()
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
     let (ub, tok_b) = create_test_user(&state, "rew-b", UserRole::User, false, 100).await;
 
     let (st, created) = send_json(
@@ -612,6 +748,20 @@ async fn test_rewards_user_isolation_archive_price_edit_and_negative_balance() {
     assert_eq!(items[0]["cost_at_time"], 50);
     assert_eq!(items[1]["cost_at_time"], 30);
 
+    let ua_cached = sqlx::query_scalar!("SELECT coin_balance FROM users WHERE id = $1", ua.id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let ua_ledger = sqlx::query_scalar!(
+        r#"SELECT COALESCE(SUM(amount), 0)::integer as "sum!" FROM coin_transactions WHERE user_id = $1"#,
+        ua.id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(ua_cached, 20);
+    assert_eq!(ua_ledger, 20);
+
     // Negative balance user (e.g. undo reversal) cannot redeem
     let (u_neg, tok_neg) = create_test_user(&state, "rew-neg", UserRole::User, false, -15).await;
     let (_, neg_rew) = send_json(
@@ -634,6 +784,21 @@ async fn test_rewards_user_isolation_archive_price_edit_and_negative_balance() {
     assert_eq!(st_neg_red, StatusCode::CONFLICT);
     assert_eq!(neg_body["error"]["code"], "INSUFFICIENT_COINS");
     assert_eq!(neg_body["error"]["coins_needed"], 25);
+
+    let neg_bal_after =
+        sqlx::query_scalar!("SELECT coin_balance FROM users WHERE id = $1", u_neg.id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    let neg_redemptions_count = sqlx::query_scalar!(
+        r#"SELECT COUNT(*)::bigint as "c!" FROM reward_redemptions WHERE user_id = $1"#,
+        u_neg.id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(neg_bal_after, -15);
+    assert_eq!(neg_redemptions_count, 0);
 
     sqlx::query!(
         "DELETE FROM users WHERE id IN ($1, $2, $3)",
