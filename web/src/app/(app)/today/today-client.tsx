@@ -54,6 +54,7 @@ import type {
   UpdateRewardRequest,
 } from "@/lib/types";
 import {
+  formatCountdownClock,
   hasAlarmedForEnd,
   initSharedAudio,
   loadCountdown,
@@ -310,7 +311,7 @@ export default function TodayPage() {
         releaseWakeLock();
         triggerAlarmOnce(countdown);
       }
-    }, 1000);
+    }, 500);
 
     return () => {
       window.clearTimeout(syncTimer);
@@ -1075,7 +1076,7 @@ export default function TodayPage() {
               const isTimerForThis = countdown?.actionId === action.id;
               const remainingMs = isTimerForThis && countdown ? countdown.endTimeMs - nowMs : 0;
               const isTimeUp = isTimerForThis && remainingMs <= 0;
-              const minsLeft = Math.max(1, Math.ceil(remainingMs / 60_000));
+              const clockLabel = formatCountdownClock(remainingMs);
 
               return (
                 <li
@@ -1156,7 +1157,7 @@ export default function TodayPage() {
                               isTimeUp
                                 ? `Time is up for ${action.title}`
                                 : isTimerForThis
-                                  ? `${minsLeft} min left for ${action.title}, cancel countdown`
+                                  ? `${clockLabel} left for ${action.title}, cancel countdown`
                                   : `Start countdown for ${action.title}`
                             }
                             title={
@@ -1176,8 +1177,8 @@ export default function TodayPage() {
                           >
                             <Timer className="h-4 w-4 shrink-0" aria-hidden="true" />
                             {(isTimeUp || isTimerForThis) && (
-                              <span className="whitespace-nowrap">
-                                {isTimeUp ? "Time is up" : `${minsLeft} min left`}
+                              <span className="whitespace-nowrap tabular-nums">
+                                {isTimeUp ? "Time is up" : clockLabel}
                               </span>
                             )}
                           </button>

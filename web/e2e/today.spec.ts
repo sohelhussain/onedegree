@@ -414,7 +414,7 @@ test.describe("Today screen v2 e2e", () => {
     expect(countdownBox?.height ?? 0).toBeGreaterThanOrEqual(44);
     expect(countdownBox?.width ?? 0).toBeGreaterThanOrEqual(44);
     await firstCountdownBtn.click();
-    await expect(page.getByText("20 min left")).toBeVisible();
+    await expect(page.getByText(/^(?:20:00|19:\d{2})$/)).toBeVisible();
 
     const storedState = await page.evaluate(() => {
       const keys = Object.keys(window.localStorage).filter((k) =>
@@ -427,7 +427,9 @@ test.describe("Today screen v2 e2e", () => {
     expect(storedState.valKeys).toEqual(["actionId", "durationMinutes", "endTimeMs"]);
 
     await page.reload({ waitUntil: "networkidle" });
-    await expect(page.getByText(/min left/)).toBeVisible();
+    await expect(
+      page.locator('[data-testid^="countdown-btn-"]').first()
+    ).toContainText(/^\d{2}:\d{2}$/);
     await page.clock.fastForward("21:00");
     await expect(
       page.locator('[data-testid^="countdown-btn-"]').first()
@@ -512,7 +514,7 @@ test.describe("Today screen v2 e2e", () => {
 
     await page.clock.install();
     await page.getByRole("button", { name: /Start countdown/i }).first().click();
-    await expect(page.getByText("10 min left")).toBeVisible();
+    await expect(page.getByText(/^(?:10:00|09:\d{2})$/)).toBeVisible();
 
     await page.clock.fastForward("11:00");
     await expect(page.getByTestId("time-up-banner")).toBeVisible();
@@ -605,8 +607,8 @@ test.describe("Today countdown persistence and confirmation regressions", () => 
 
     // 1. Rapid double tap on Start triggers one countdown in Beta only
     await betaTimerBtn.dblclick();
-    await expect(betaTimerBtn).toContainText("10 min left");
-    await expect(alphaTimerBtn).not.toContainText("min left");
+    await expect(betaTimerBtn).toContainText("10:00");
+    await expect(alphaTimerBtn).not.toContainText(/\d:\d{2}/);
     await expect(alphaTimerBtn).toHaveAttribute("aria-label", "Start countdown for Habit Alpha");
 
     const storedInitial = await page.evaluate(() => {
@@ -621,9 +623,11 @@ test.describe("Today countdown persistence and confirmation regressions", () => 
     expect(storedInitial?.actionId).toBe(betaActionId);
     const originalEndMs: number = storedInitial.endTimeMs;
 
-    // 2. Advance 3 min -> shows 7 min left, and survives todo tab, goal chip, visibilitychange, and reload
-    await page.clock.runFor(3 * 60_000);
-    await expect(betaTimerBtn).toContainText("7 min left");
+    // 2. Ticks live second-by-second (5s -> 09:55), then 3m total (07:00/06:xx) and survives tabs, chips, visibility, and reload
+    await page.clock.runFor(5_000);
+    await expect(betaTimerBtn).toContainText(/^09:5\d$/);
+    await page.clock.runFor(2 * 60_000 + 55_000);
+    await expect(betaTimerBtn).toContainText(/^(?:07:00|06:\d{2})$/);
 
     await page.getByTestId("todos-tab-tomorrow").click();
     await page.getByTestId("todos-tab-today").click();
@@ -633,11 +637,11 @@ test.describe("Today countdown persistence and confirmation regressions", () => 
     await page.evaluate(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    await expect(betaTimerBtn).toContainText("7 min left");
+    await expect(betaTimerBtn).toContainText(/^(?:07:00|06:\d{2})$/);
 
     await page.reload();
     await expect(rowBeta).toBeVisible();
-    await expect(betaTimerBtn).toContainText("7 min left");
+    await expect(betaTimerBtn).toContainText(/^(?:07:00|06:\d{2})$/);
 
     const storedAfterReload = await page.evaluate(() => {
       for (let i = 0; i < localStorage.length; i++) {
@@ -655,18 +659,18 @@ test.describe("Today countdown persistence and confirmation regressions", () => 
     await expect(page.getByTestId("stop-countdown-dialog")).toBeVisible();
     await expect(page.getByText("Stop this countdown?")).toBeVisible();
     await page.getByTestId("keep-countdown-running").click();
-    await expect(betaTimerBtn).toContainText("7 min left");
+    await expect(betaTimerBtn).toContainText(/^(?:07:00|06:\d{2})$/);
 
     // 4. Starting Alpha while Beta is running prompts to replace
     await alphaTimerBtn.click();
     await expect(page.getByTestId("switch-countdown-dialog")).toBeVisible();
     await page.getByRole("button", { name: "Keep current" }).click();
-    await expect(betaTimerBtn).toContainText("7 min left");
+    await expect(betaTimerBtn).toContainText(/^(?:07:00|06:\d{2})$/);
 
     // 5. Confirming Stop clears Beta countdown cleanly
     await betaTimerBtn.click();
     await page.getByTestId("confirm-stop-countdown").click();
-    await expect(betaTimerBtn).not.toContainText("min left");
+    await expect(betaTimerBtn).not.toContainText(/\d:\d{2}/);
     await expect(betaTimerBtn).toHaveAttribute("aria-label", "Start countdown for Habit Beta");
 
     // 6. One tap on Beta runs the start handler / writes countdown storage exactly once and never triggers tear
@@ -691,7 +695,7 @@ test.describe("Today countdown persistence and confirmation regressions", () => 
     };
     page.on("request", tearWatcher);
     await betaTimerBtn.click();
-    await expect(betaTimerBtn).toContainText("10 min left");
+    await expect(betaTimerBtn).toContainText(/^(?:10:00|09:5\d)$/);
     const oneTapCount = await page.evaluate(
       () => (window as unknown as { __cdSetCalls?: number }).__cdSetCalls ?? 0
     );
@@ -718,7 +722,7 @@ test.describe("Today countdown persistence and confirmation regressions", () => 
     // 7. Start on Alpha then tear Alpha via keyboard -> clears saved countdown
     const alphaActionId = (await alphaTimerBtn.getAttribute("data-testid"))!.replace("countdown-btn-", "");
     await alphaTimerBtn.click();
-    await expect(alphaTimerBtn).toContainText("15 min left");
+    await expect(alphaTimerBtn).toContainText(/^(?:15:00|14:5\d)$/);
     const tearBtn = page.getByTestId(`habit-tear-${alphaActionId}`);
     await tearBtn.focus();
     await page.keyboard.press("Enter");
