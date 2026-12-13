@@ -10,7 +10,15 @@ pub enum ApiError {
     BadRequest(String),
     Unauthorized(String),
     Forbidden(String),
-    LimitReached { code: &'static str, message: String },
+    LimitReached {
+        code: &'static str,
+        message: String,
+    },
+    Conflict {
+        code: &'static str,
+        message: String,
+        coins_needed: Option<i32>,
+    },
     EmailNotVerified(String),
     TooManyRequests(String),
     NotFound(String),
@@ -26,6 +34,9 @@ impl std::fmt::Display for ApiError {
             ApiError::LimitReached { code, message } => {
                 write!(f, "Limit Reached ({}): {}", code, message)
             }
+            ApiError::Conflict { code, message, .. } => {
+                write!(f, "Conflict ({}): {}", code, message)
+            }
             ApiError::EmailNotVerified(msg) => write!(f, "Email Not Verified: {}", msg),
             ApiError::TooManyRequests(msg) => write!(f, "Too Many Requests: {}", msg),
             ApiError::NotFound(msg) => write!(f, "Not Found: {}", msg),
@@ -38,11 +49,20 @@ impl std::error::Error for ApiError {}
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let mut extra_coins_needed: Option<i32> = None;
         let (status, error_code, message) = match self {
             ApiError::BadRequest(msg) => (StatusCode::BAD_REQUEST, "BAD_REQUEST", msg),
             ApiError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED", msg),
             ApiError::Forbidden(msg) => (StatusCode::FORBIDDEN, "FORBIDDEN", msg),
             ApiError::LimitReached { code, message } => (StatusCode::FORBIDDEN, code, message),
+            ApiError::Conflict {
+                code,
+                message,
+                coins_needed,
+            } => {
+                extra_coins_needed = coins_needed;
+                (StatusCode::CONFLICT, code, message)
+            }
             ApiError::EmailNotVerified(msg) => (StatusCode::FORBIDDEN, "EMAIL_NOT_VERIFIED", msg),
             ApiError::TooManyRequests(msg) => {
                 (StatusCode::TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", msg)
@@ -58,12 +78,15 @@ impl IntoResponse for ApiError {
             }
         };
 
-        let body = Json(json!({
-            "error": {
-                "code": error_code,
-                "message": message
-            }
-        }));
+        let mut error_obj = json!({
+            "code": error_code,
+            "message": message
+        });
+        if let Some(needed) = extra_coins_needed {
+            error_obj["coins_needed"] = json!(needed);
+        }
+
+        let body = Json(json!({ "error": error_obj }));
 
         (status, body).into_response()
     }

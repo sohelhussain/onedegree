@@ -647,6 +647,36 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await page.route("**/v1/ticks**", async (route) => {
       await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
     });
+    await page.route("**/v1/rewards/price-suggestion**", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          minimum: 10,
+          planned_daily_coins: 0,
+          average_daily_coins: 0,
+          days_with_data: 0,
+          used_fallback: true,
+          small: 10,
+          medium: 10,
+          big: 10,
+        }),
+      });
+    });
+    await page.route("**/v1/rewards/redemptions**", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ redemptions: [], limit: 20, offset: 0 }),
+      });
+    });
+    await page.route("**/v1/rewards", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ rewards: [], coin_balance: 42 }),
+      });
+    });
 
     await page.goto("/today");
     await expect(page.getByTestId("you-gave-heading")).toBeVisible();

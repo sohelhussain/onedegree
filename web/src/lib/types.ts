@@ -258,3 +258,67 @@ export interface HeatmapStatsResponse {
   earliest_available: string | null;
   days: HeatmapDay[];
 }
+
+export type RewardCategory = "food" | "fun" | "shopping" | "rest" | "custom";
+
+export interface RewardItem {
+  id: string;
+  name: string;
+  category: RewardCategory;
+  price: number;
+  affordable: boolean;
+  coins_needed: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListRewardsResponse {
+  rewards: RewardItem[];
+  coin_balance: number;
+}
+
+export interface CreateRewardRequest {
+  name: string;
+  category: RewardCategory;
+  price: number;
+}
+
+export interface UpdateRewardRequest {
+  name?: string;
+  category?: RewardCategory;
+  price?: number;
+}
+
+export interface PriceSuggestionResponse {
+  minimum: number;
+  planned_daily_coins: number;
+  average_daily_coins: number;
+  days_with_data: number;
+  used_fallback: boolean;
+  small: number;
+  medium: number;
+  big: number;
+}
+
+export interface RewardRedemptionItem {
+  id: string;
+  reward_id: string;
+  reward_name: string;
+  category: RewardCategory;
+  cost_at_time: number;
+  idempotency_key: string;
+  redeemed_at: string;
+}
+
+export interface RedeemRewardResponse {
+  redemption: RewardRedemptionItem;
+  coin_balance: number;
+  replayed: boolean;
+}
+
+export interface ListRedemptionsResponse {
+  redemptions: RewardRedemptionItem[];
+  limit: number;
+  offset: number;
+}

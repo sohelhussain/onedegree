@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COALESCE(NULLIF(timezone, ''), 'UTC') AS \"tz!\",\n               (now() AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'UTC'))::date AS \"local_today!\"\n        FROM users\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tz!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "local_today!",
+        "type_info": "Date"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "1852052b5d0686a82646432ec8ea01a47bc8b633aa04aabfb86ae7474c518916"
+}

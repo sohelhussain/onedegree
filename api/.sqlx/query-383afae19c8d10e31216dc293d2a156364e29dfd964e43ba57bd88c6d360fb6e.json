@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            COUNT(DISTINCT COALESCE(award_date, (created_at AT TIME ZONE $2)::date))::bigint AS \"days_with_data!\",\n            COALESCE(SUM(amount), 0)::bigint AS \"total_earned!\"\n        FROM coin_transactions\n        WHERE user_id = $1\n          AND ref_type IN ('habit_tick', 'todo_completed')\n          AND amount > 0\n          AND COALESCE(award_date, (created_at AT TIME ZONE $2)::date)\n              BETWEEN ($3::date - INTERVAL '13 days')::date AND $3::date\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "days_with_data!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "total_earned!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Date"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "383afae19c8d10e31216dc293d2a156364e29dfd964e43ba57bd88c6d360fb6e"
+}

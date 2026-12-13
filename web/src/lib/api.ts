@@ -37,7 +37,8 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public status?: number,
-    public code?: string
+    public code?: string,
+    public coins_needed?: number
   ) {
     super(message);
     this.name = "ApiError";
@@ -56,9 +57,12 @@ export function setUnauthorizedHandler(handler: (() => void) | null) {
   unauthorizedHandler = handler;
 }
 
-async function parseErrorResponse(res: Response): Promise<{ message: string; code?: string }> {
+async function parseErrorResponse(
+  res: Response
+): Promise<{ message: string; code?: string; coins_needed?: number }> {
   let message = `HTTP error ${res.status}`;
   let code: string | undefined;
+  let coins_needed: number | undefined;
   try {
     const errJson = await res.json();
     if (errJson?.error?.message) {
@@ -67,10 +71,13 @@ async function parseErrorResponse(res: Response): Promise<{ message: string; cod
     if (errJson?.error?.code) {
       code = errJson.error.code;
     }
+    if (typeof errJson?.error?.coins_needed === "number") {
+      coins_needed = errJson.error.coins_needed;
+    }
   } catch {
     // ignore json parse error
   }
-  return { message, code };
+  return { message, code, coins_needed };
 }
 
 export async function refreshAccessToken(): Promise<string | null> {
@@ -154,11 +161,11 @@ export async function apiClient<T>(
   }
 
   if (!response.ok) {
-    const { message, code } = await parseErrorResponse(response);
+    const { message, code, coins_needed } = await parseErrorResponse(response);
     if (response.status === 401 && !isAuthEndpoint) {
       unauthorizedHandler?.();
     }
-    throw new ApiError(message, response.status, code);
+    throw new ApiError(message, response.status, code, coins_needed);
   }
 
   if (
@@ -387,4 +394,60 @@ export function getHeatmapStatsApi(params?: {
   if (params?.to) sp.set("to", params.to);
   const qs = sp.toString() ? `?${sp.toString()}` : "";
   return apiClient(`/stats/heatmap${qs}`);
+}
+
+export function listRewardsApi(): Promise<import("./types").ListRewardsResponse> {
+  return apiClient("/rewards");
+}
+
+export function getRewardPriceSuggestionApi(): Promise<
+  import("./types").PriceSuggestionResponse
+> {
+  return apiClient("/rewards/price-suggestion");
+}
+
+export function createRewardApi(
+  payload: import("./types").CreateRewardRequest
+): Promise<import("./types").RewardItem> {
+  return apiClient("/rewards", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateRewardApi(
+  rewardId: string,
+  payload: import("./types").UpdateRewardRequest
+): Promise<import("./types").RewardItem> {
+  return apiClient(`/rewards/${rewardId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function archiveRewardApi(
+  rewardId: string
+): Promise<import("./types").RewardItem> {
+  return apiClient(`/rewards/${rewardId}/archive`, {
+    method: "POST",
+  });
+}
+
+export function redeemRewardApi(
+  rewardId: string,
+  idempotencyKey: string
+): Promise<import("./types").RedeemRewardResponse> {
+  return apiClient(`/rewards/${rewardId}/redeem`, {
+    method: "POST",
+    headers: {
+      "Idempotency-Key": idempotencyKey,
+    },
+  });
+}
+
+export function listRewardRedemptionsApi(
+  limit = 20,
+  offset = 0
+): Promise<import("./types").ListRedemptionsResponse> {
+  return apiClient(`/rewards/redemptions?limit=${limit}&offset=${offset}`);
 }
