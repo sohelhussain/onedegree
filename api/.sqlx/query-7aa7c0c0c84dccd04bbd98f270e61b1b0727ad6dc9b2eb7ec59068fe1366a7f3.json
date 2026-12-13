@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    UPDATE daily_actions\n                    SET created_at = LEAST(created_at, now() - interval '400 days')\n                    WHERE id = $1\n                    ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7aa7c0c0c84dccd04bbd98f270e61b1b0727ad6dc9b2eb7ec59068fe1366a7f3"
+}

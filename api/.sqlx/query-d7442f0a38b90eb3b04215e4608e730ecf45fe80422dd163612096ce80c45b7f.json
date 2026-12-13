@@ -1,0 +1,123 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            id,\n            email,\n            password_hash,\n            full_name,\n            avatar_url,\n            timezone,\n            coin_balance,\n            email_verified_at,\n            role as \"role: UserRole\",\n            is_premium,\n            premium_until,\n            created_at,\n            updated_at,\n            COALESCE(NULLIF(timezone, ''), 'UTC') as \"tz!\",\n            (now() AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'UTC'))::date as \"local_today!\",\n            (created_at AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'UTC'))::date as \"account_start_date!\"\n        FROM users\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "email",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "password_hash",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "full_name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 4,
+        "name": "avatar_url",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "timezone",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 6,
+        "name": "coin_balance",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 7,
+        "name": "email_verified_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 8,
+        "name": "role: UserRole",
+        "type_info": {
+          "Custom": {
+            "name": "user_role",
+            "kind": {
+              "Enum": [
+                "user",
+                "subadmin",
+                "admin"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "is_premium",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "premium_until",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 11,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 12,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 13,
+        "name": "tz!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "local_today!",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 15,
+        "name": "account_start_date!",
+        "type_info": "Date"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "d7442f0a38b90eb3b04215e4608e730ecf45fe80422dd163612096ce80c45b7f"
+}

@@ -21,25 +21,37 @@ import {
   ApiError,
   archiveActionApi,
   archiveGoalApi,
+  archiveRewardApi,
   completeTodoApi,
   createGoalApi,
+  createRewardApi,
   createTodoApi,
   deleteTodoApi,
+  getRewardPriceSuggestionApi,
   listGoalsApi,
+  listRewardRedemptionsApi,
+  listRewardsApi,
   listTicksApi,
   listTodosApi,
+  redeemRewardApi,
   undoTickApi,
   updateActionApi,
   updateGoalApi,
+  updateRewardApi,
   updateTodoApi,
   upsertTickApi,
 } from "@/lib/api";
 import type {
   ActionItem,
+  CreateRewardRequest,
   GoalWithActions,
   ListTodosResponse,
+  PriceSuggestionResponse,
+  RewardItem,
+  RewardRedemptionItem,
   TickItem,
   TodoItem,
+  UpdateRewardRequest,
 } from "@/lib/types";
 import {
   hasAlarmedForEnd,
@@ -69,9 +81,13 @@ import {
 } from "@/components/ui/alert-dialog";
 import { DeleteConfirmDialog, type DeleteTargetKind } from "@/components/today/delete-confirm-dialog";
 import { GoalSheet } from "@/components/today/goal-sheet";
+import { RedeemDialog } from "@/components/rewards/redeem-dialog";
+import { RewardSheet } from "@/components/rewards/reward-sheet";
+import { RewardsSection } from "@/components/rewards/rewards-section";
 
 const FREE_MAX_GOALS = 3;
 const FREE_MAX_ACTIONS = 5;
+const FREE_MAX_REWARDS = 5;
 
 function addDaysIso(isoDate: string, days: number): string {
   const [y, m, d] = isoDate.split("-").map(Number);
@@ -140,6 +156,16 @@ export default function TodayPage() {
   const [newTodoMinutes, setNewTodoMinutes] = useState("");
   const [newTodoLoop, setNewTodoLoop] = useState(false);
 
+  // Rewards state
+  const [rewards, setRewards] = useState<RewardItem[]>([]);
+  const [redemptions, setRedemptions] = useState<RewardRedemptionItem[]>([]);
+  const [priceSuggestion, setPriceSuggestion] = useState<PriceSuggestionResponse | null>(null);
+  const [rewardsLoading, setRewardsLoading] = useState(true);
+  const [rewardSheetOpen, setRewardSheetOpen] = useState(false);
+  const [editingReward, setEditingReward] = useState<RewardItem | null>(null);
+  const [redeemTarget, setRedeemTarget] = useState<RewardItem | null>(null);
+  const [rewardsAnnouncement, setRewardsAnnouncement] = useState("");
+
   // Countdown state
   const userId = user?.id ?? null;
   const loadedUserIdRef = useRef<string | null>(userId);
@@ -150,6 +176,8 @@ export default function TodayPage() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [switchCountdownCandidate, setSwitchCountdownCandidate] =
     useState<ActionItem | null>(null);
+  const [stopCountdownCandidate, setStopCountdownCandidate] =
+    useState<ActionItem | null>(null);
   const [soundBlockedAlarm, setSoundBlockedAlarm] = useState<{
     actionId: string;
     title: string;
@@ -157,6 +185,7 @@ export default function TodayPage() {
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const goalsRef = useRef<GoalWithActions[]>(goals);
   const countdownRef = useRef<StoredCountdown | null>(countdown);
+  const countdownStartedAtRef = useRef<number>(0);
 
   useEffect(() => {
     goalsRef.current = goals;
@@ -263,11 +292,13 @@ export default function TodayPage() {
       releaseWakeLock();
       return;
     }
-    const remaining = countdown.endTimeMs - Date.now();
+    const now = Date.now();
+    const remaining = countdown.endTimeMs - now;
+    const syncTimer = window.setTimeout(() => setNowMs(Date.now()), 0);
     if (remaining <= 0) {
       releaseWakeLock();
       triggerAlarmOnce(countdown);
-      return;
+      return () => window.clearTimeout(syncTimer);
     }
 
     void acquireWakeLock();
@@ -282,6 +313,7 @@ export default function TodayPage() {
     }, 1000);
 
     return () => {
+      window.clearTimeout(syncTimer);
       window.clearInterval(id);
       releaseWakeLock();
     };
@@ -290,20 +322,62 @@ export default function TodayPage() {
   useEffect(() => {
     const onVisibility = () => {
       if (document.visibilityState !== "visible") return;
-      const saved =
-        countdownRef.current ?? (userId ? loadCountdown(userId) : null);
-      if (!saved) return;
       const current = Date.now();
+      const active =
+        countdownRef.current ?? (userId ? loadCountdown(userId, current) : null);
+      if (!active) return;
       setNowMs(current);
-      setCountdown(saved);
-      if (saved.endTimeMs <= current) {
+      if (!countdownRef.current) {
+        countdownRef.current = active;
+        setCountdown(active);
+      }
+      if (active.endTimeMs <= current) {
         releaseWakeLock();
-        triggerAlarmOnce(saved);
+        triggerAlarmOnce(active);
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, [releaseWakeLock, triggerAlarmOnce, userId]);
+
+  const refreshRewardsState = useCallback(async () => {
+    try {
+      const [rewardsRes, suggestionRes] = await Promise.all([
+        listRewardsApi(),
+        getRewardPriceSuggestionApi(),
+      ]);
+      setRewards(rewardsRes.rewards);
+      setPriceSuggestion(suggestionRes);
+    } catch {
+      // ignore background refresh error
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function fetchRewardsInitial() {
+      try {
+        const [rewardsRes, redemptionsRes, suggestionRes] = await Promise.all([
+          listRewardsApi(),
+          listRewardRedemptionsApi(20, 0),
+          getRewardPriceSuggestionApi(),
+        ]);
+        if (!active) return;
+        setRewards(rewardsRes.rewards);
+        setRedemptions(redemptionsRes.redemptions);
+        setPriceSuggestion(suggestionRes);
+      } catch (err) {
+        if (!active) return;
+        toast.error(err instanceof ApiError ? err.message : "Could not load rewards");
+      } finally {
+        if (active) setRewardsLoading(false);
+      }
+    }
+    void fetchRewardsInitial();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -421,6 +495,15 @@ export default function TodayPage() {
     }, 1500);
   }
 
+  const clearCountdown = useCallback(() => {
+    stopAlarmSound();
+    setSoundBlockedAlarm(null);
+    saveCountdown(userId, null);
+    countdownStartedAtRef.current = 0;
+    countdownRef.current = null;
+    setCountdown(null);
+  }, [userId]);
+
   async function handleTearHabit(action: ActionItem): Promise<boolean> {
     try {
       const res = await upsertTickApi(action.id, {
@@ -431,11 +514,8 @@ export default function TodayPage() {
       triggerCoinBurst(res.coins_earned);
       updateCoinBalance(res.coin_balance);
 
-      if (countdown?.actionId === action.id) {
-        stopAlarmSound();
-        setSoundBlockedAlarm(null);
-        saveCountdown(userId, null);
-        setCountdown(null);
+      if ((countdownRef.current ?? countdown)?.actionId === action.id) {
+        clearCountdown();
       }
 
       const delay = shouldReduceMotion ? 0 : 280;
@@ -464,39 +544,54 @@ export default function TodayPage() {
     }
   }
 
-  function startCountdownNow(action: ActionItem) {
-    stopAlarmSound();
-    setSoundBlockedAlarm(null);
-    void unlockSharedAudio();
-    const now = Date.now();
-    const next: StoredCountdown = {
-      actionId: action.id,
-      endTimeMs: now + action.duration_minutes * 60_000,
-      durationMinutes: action.duration_minutes,
-    };
-    saveCountdown(userId, next, now);
-    setCountdown(next);
-    setNowMs(now);
-  }
-
-  function handleCountdownButtonClick(action: ActionItem) {
-    if (countdown && countdown.actionId === action.id) {
+  const startCountdownNow = useCallback(
+    (action: ActionItem) => {
       stopAlarmSound();
       setSoundBlockedAlarm(null);
-      saveCountdown(userId, null);
-      setCountdown(null);
-      return;
-    }
+      void unlockSharedAudio();
+      const now = Date.now();
+      const next: StoredCountdown = {
+        actionId: action.id,
+        endTimeMs: now + action.duration_minutes * 60_000,
+        durationMinutes: action.duration_minutes,
+      };
+      countdownStartedAtRef.current = now;
+      countdownRef.current = next;
+      saveCountdown(userId, next, now);
+      setCountdown(next);
+      setNowMs(now);
+    },
+    [userId]
+  );
 
-    void unlockSharedAudio();
+  const handleCountdownButtonClick = useCallback(
+    (action: ActionItem) => {
+      const active = countdownRef.current ?? countdown;
+      const currentNow = Date.now();
 
-    if (countdown && countdown.actionId !== action.id && countdown.endTimeMs > nowMs) {
-      setSwitchCountdownCandidate(action);
-      return;
-    }
+      if (active && active.actionId === action.id) {
+        if (active.endTimeMs <= currentNow) {
+          clearCountdown();
+          return;
+        }
+        if (currentNow - countdownStartedAtRef.current < 400) {
+          return;
+        }
+        setStopCountdownCandidate(action);
+        return;
+      }
 
-    startCountdownNow(action);
-  }
+      void unlockSharedAudio();
+
+      if (active && active.actionId !== action.id && active.endTimeMs > currentNow) {
+        setSwitchCountdownCandidate(action);
+        return;
+      }
+
+      startCountdownNow(action);
+    },
+    [clearCountdown, countdown, startCountdownNow]
+  );
 
   async function handleTearTodo(todo: TodoItem): Promise<boolean> {
     try {
@@ -613,16 +708,31 @@ export default function TodayPage() {
     try {
       if (deleteTarget.kind === "goal") {
         await archiveGoalApi(deleteTarget.id);
+        const deletedGoal = goals.find((g) => g.id === deleteTarget.id);
+        const activeId = (countdownRef.current ?? countdown)?.actionId;
+        if (activeId && deletedGoal?.actions.some((a) => a.id === activeId)) {
+          clearCountdown();
+        }
         setGoals((prev) => prev.filter((g) => g.id !== deleteTarget.id));
         if (selectedGoalId === deleteTarget.id) setSelectedGoalId("all");
+        void refreshRewardsState();
       } else if (deleteTarget.kind === "action") {
         await archiveActionApi(deleteTarget.id);
+        if ((countdownRef.current ?? countdown)?.actionId === deleteTarget.id) {
+          clearCountdown();
+        }
         setGoals((prev) =>
           prev.map((g) => ({
             ...g,
             actions: g.actions.filter((a) => a.id !== deleteTarget.id),
           }))
         );
+        void refreshRewardsState();
+      } else if (deleteTarget.kind === "reward") {
+        await archiveRewardApi(deleteTarget.id);
+        setRewards((prev) => prev.filter((r) => r.id !== deleteTarget.id));
+        setRewardsAnnouncement(`Deleted reward ${deleteTarget.title}.`);
+        toast.success(`Deleted "${deleteTarget.title}"`);
       } else {
         await deleteTodoApi(deleteTarget.id);
         setTodosData((prev) =>
@@ -634,6 +744,48 @@ export default function TodayPage() {
       setDeleteTarget(null);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not delete item");
+    }
+  }
+
+  async function handleCreateReward(payload: CreateRewardRequest) {
+    const created = await createRewardApi(payload);
+    setRewards((prev) => [created, ...prev]);
+    setRewardsAnnouncement(`Added reward ${created.name} for ${created.price} coins.`);
+    toast.success(`Added "${created.name}"`);
+  }
+
+  async function handleUpdateReward(rewardId: string, payload: UpdateRewardRequest) {
+    const updated = await updateRewardApi(rewardId, payload);
+    setRewards((prev) => prev.map((r) => (r.id === rewardId ? updated : r)));
+    setRewardsAnnouncement(`Updated reward ${updated.name}.`);
+    toast.success(`Updated "${updated.name}"`);
+  }
+
+  async function handleConfirmRedeem(reward: RewardItem, idempotencyKey: string) {
+    try {
+      const res = await redeemRewardApi(reward.id, idempotencyKey);
+      updateCoinBalance(res.coin_balance);
+      setRedemptions((prev) =>
+        prev.some((item) => item.id === res.redemption.id)
+          ? prev
+          : [res.redemption, ...prev]
+      );
+      setRewardsAnnouncement(
+        `Redeemed ${reward.name}. ${res.coin_balance} coins remaining.`
+      );
+      toast.success(`Redeemed "${reward.name}" (-${res.redemption.cost_at_time} coins)`);
+      void refreshRewardsState();
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "INSUFFICIENT_COINS") {
+        try {
+          const fresh = await listRewardsApi();
+          updateCoinBalance(fresh.coin_balance);
+          setRewards(fresh.rewards);
+        } catch {
+          // keep error display even if refresh fails
+        }
+      }
+      throw err;
     }
   }
 
@@ -995,62 +1147,73 @@ export default function TodayPage() {
                         confirmedDescription={`+${action.coin_reward} coins`}
                         resetAfter={0}
                         stubTestId={`habit-tear-${action.id}`}
+                        bodyAction={
+                          <button
+                            type="button"
+                            onClick={() => handleCountdownButtonClick(action)}
+                            data-testid={`countdown-btn-${action.id}`}
+                            aria-label={
+                              isTimeUp
+                                ? `Time is up for ${action.title}`
+                                : isTimerForThis
+                                  ? `${minsLeft} min left for ${action.title}, cancel countdown`
+                                  : `Start countdown for ${action.title}`
+                            }
+                            title={
+                              isTimeUp
+                                ? "Stop alarm"
+                                : isTimerForThis
+                                  ? "Cancel countdown"
+                                  : "Start countdown"
+                            }
+                            className={`min-h-[44px] inline-flex items-center justify-center rounded-xl border text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                              isTimeUp
+                                ? "px-2.5 gap-1 bg-red-500/20 border-red-400 text-red-200 animate-pulse"
+                                : isTimerForThis
+                                  ? "px-2.5 gap-1 bg-amber-500/15 border-amber-400 text-amber-200"
+                                  : "min-w-[44px] bg-[var(--bg-canvas)]/70 border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <Timer className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            {(isTimeUp || isTimerForThis) && (
+                              <span className="whitespace-nowrap">
+                                {isTimeUp ? "Time is up" : `${minsLeft} min left`}
+                              </span>
+                            )}
+                          </button>
+                        }
                         onConfirm={() => handleTearHabit(action)}
                       />
 
-                      <div className="flex items-center justify-between gap-2 px-1">
+                      <div className="flex items-center justify-end gap-1 px-1">
                         <button
                           type="button"
-                          onClick={() => handleCountdownButtonClick(action)}
-                          data-testid={`countdown-btn-${action.id}`}
-                          className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
-                            isTimeUp
-                              ? "bg-red-500/20 border-red-400 text-red-200 animate-pulse"
-                              : isTimerForThis
-                                ? "bg-amber-500/15 border-amber-400 text-amber-200"
-                                : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                          }`}
+                          aria-label={`Edit ${action.title}`}
+                          onClick={() => {
+                            setEditingAction(action);
+                            setEditActionTitle(action.title);
+                            setEditActionMinutes(action.duration_minutes);
+                            setEditActionCoins(action.coin_reward);
+                          }}
+                          className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         >
-                          <Timer className="h-3.5 w-3.5" />
-                          <span>
-                            {isTimeUp
-                              ? "Time is up"
-                              : isTimerForThis
-                                ? `${minsLeft} min left`
-                                : "Start countdown"}
-                          </span>
+                          <Pencil className="h-4 w-4" />
                         </button>
-
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            aria-label={`Edit ${action.title}`}
-                            onClick={() => {
-                              setEditingAction(action);
-                              setEditActionTitle(action.title);
-                              setEditActionMinutes(action.duration_minutes);
-                              setEditActionCoins(action.coin_reward);
-                            }}
-                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Delete ${action.title}`}
-                            onClick={() =>
-                              setDeleteTarget({
-                                kind: "action",
-                                id: action.id,
-                                title: action.title,
-                              })
-                            }
-                            data-testid={`delete-action-${action.id}`}
-                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-red-300"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${action.title}`}
+                          onClick={() =>
+                            setDeleteTarget({
+                              kind: "action",
+                              id: action.id,
+                              title: action.title,
+                            })
+                          }
+                          data-testid={`delete-action-${action.id}`}
+                          className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[var(--text-muted)] hover:text-red-300"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
                       </div>
                     </>
                   )}
@@ -1318,6 +1481,32 @@ export default function TodayPage() {
         )}
       </section>
 
+      {/* Rewards Section */}
+      <RewardsSection
+        rewards={rewards}
+        redemptions={redemptions}
+        suggestion={priceSuggestion}
+        coinBalance={user?.coin_balance ?? 0}
+        loading={rewardsLoading}
+        liveAnnouncement={rewardsAnnouncement}
+        onAddClick={() => {
+          setEditingReward(null);
+          setRewardSheetOpen(true);
+        }}
+        onEditClick={(reward) => {
+          setEditingReward(reward);
+          setRewardSheetOpen(true);
+        }}
+        onDeleteClick={(reward) =>
+          setDeleteTarget({
+            kind: "reward",
+            id: reward.id,
+            title: reward.name,
+          })
+        }
+        onRedeemClick={(reward) => setRedeemTarget(reward)}
+      />
+
       {/* Goal Add / Edit Sheet */}
       <GoalSheet
         open={goalSheetOpen}
@@ -1328,6 +1517,7 @@ export default function TodayPage() {
           try {
             const created = await createGoalApi(payload);
             setGoals((prev) => [...prev, created]);
+            void refreshRewardsState();
             return true;
           } catch (err) {
             toast.error(err instanceof ApiError ? err.message : "Could not create goal");
@@ -1346,6 +1536,28 @@ export default function TodayPage() {
         }}
       />
 
+      {/* Reward Add / Edit Sheet */}
+      <RewardSheet
+        open={rewardSheetOpen}
+        editingReward={editingReward}
+        suggestion={priceSuggestion}
+        isUnlimited={isUnlimited}
+        activeRewardCount={rewards.length}
+        freeMaxRewards={FREE_MAX_REWARDS}
+        onOpenChange={setRewardSheetOpen}
+        onCreateReward={handleCreateReward}
+        onUpdateReward={handleUpdateReward}
+      />
+
+      {/* Reward Redeem Confirmation Dialog */}
+      <RedeemDialog
+        reward={redeemTarget}
+        onOpenChange={(open) => {
+          if (!open) setRedeemTarget(null);
+        }}
+        onConfirmRedeem={handleConfirmRedeem}
+      />
+
       {/* Delete AlertDialog */}
       <DeleteConfirmDialog
         open={deleteTarget !== null}
@@ -1356,6 +1568,38 @@ export default function TodayPage() {
         }}
         onConfirm={handleConfirmDelete}
       />
+
+      {/* Stop Running Countdown Confirmation AlertDialog */}
+      <AlertDialog
+        open={stopCountdownCandidate !== null}
+        onOpenChange={(open) => {
+          if (!open) setStopCountdownCandidate(null);
+        }}
+      >
+        <AlertDialogContent data-testid="stop-countdown-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Stop this countdown?</AlertDialogTitle>
+            <AlertDialogDescription>
+              A countdown for &ldquo;{stopCountdownCandidate?.title}&rdquo; is still running.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel autoFocus data-testid="keep-countdown-running">
+              Keep running
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                clearCountdown();
+                setStopCountdownCandidate(null);
+              }}
+              data-testid="confirm-stop-countdown"
+            >
+              Stop countdown
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Single Countdown Confirmation AlertDialog */}
       <AlertDialog

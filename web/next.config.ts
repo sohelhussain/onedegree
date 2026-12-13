@@ -1,6 +1,13 @@
 import type { NextConfig } from "next";
+import { resolveAllowedDevOrigins } from "./src/lib/dev-origins";
+
+const allowedDevOrigins = resolveAllowedDevOrigins(
+  process.env.NODE_ENV,
+  process.env.DEV_LAN_HOST
+);
 
 const nextConfig: NextConfig = {
+  ...(allowedDevOrigins ? { allowedDevOrigins } : {}),
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

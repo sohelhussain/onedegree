@@ -8,8 +8,8 @@ pub mod routes;
 
 use axum::{
     Json, Router,
-    extract::Extension,
-    http::{HeaderValue, Method, header},
+    extract::{DefaultBodyLimit, Extension},
+    http::{HeaderName, HeaderValue, Method, header},
     routing::{get, post},
 };
 use serde_json::{Value, json};
@@ -88,6 +88,17 @@ impl Modify for SecurityAddon {
         routes::todos::update_todo,
         routes::todos::complete_todo,
         routes::todos::delete_todo,
+        routes::stats::get_daily_stats,
+        routes::stats::get_goals_stats,
+        routes::stats::get_radar_stats,
+        routes::stats::get_heatmap_stats,
+        routes::rewards::list_rewards,
+        routes::rewards::create_reward,
+        routes::rewards::update_reward,
+        routes::rewards::archive_reward,
+        routes::rewards::redeem_reward,
+        routes::rewards::list_redemptions,
+        routes::rewards::get_price_suggestion,
     ),
     components(
         schemas(
@@ -115,6 +126,24 @@ impl Modify for SecurityAddon {
             models::CompleteTodoResponse,
             models::CreateTodoRequest,
             models::UpdateTodoRequest,
+            models::DailyStatPoint,
+            models::GoalDailySeries,
+            models::DailyStatsResponse,
+            models::GoalStatSummary,
+            models::GoalsStatsResponse,
+            models::RadarActionStat,
+            models::RadarStatsResponse,
+            models::HeatmapDay,
+            models::HeatmapStatsResponse,
+            models::RewardCategory,
+            models::RewardResponse,
+            models::ListRewardsResponse,
+            models::CreateRewardRequest,
+            models::UpdateRewardRequest,
+            models::PriceSuggestionResponse,
+            models::RewardRedemptionResponse,
+            models::RedeemRewardResponse,
+            models::ListRedemptionsResponse,
             routes::auth::GoogleAuthRequest,
             routes::auth::RegisterRequest,
             routes::auth::LoginRequest,
@@ -130,7 +159,9 @@ impl Modify for SecurityAddon {
         (name = "Health", description = "Service health check endpoint"),
         (name = "Auth", description = "Authentication and credential lifecycle"),
         (name = "User", description = "User profile and settings"),
-        (name = "Habits", description = "Habit tracking and daily summaries")
+        (name = "Habits", description = "Habit tracking and daily summaries"),
+        (name = "Stats", description = "Progress statistics and history charts"),
+        (name = "Rewards", description = "User rewards, price suggestions, and redemptions")
     ),
     info(
         title = "1degree API",
@@ -176,7 +207,11 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            HeaderName::from_static("idempotency-key"),
+        ])
         .max_age(Duration::from_secs(86400))
         .vary(vec![header::ORIGIN]);
 
@@ -246,6 +281,35 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
         .route(
             "/v1/todos/{id}/complete",
             post(routes::todos::complete_todo),
+        )
+        .route("/v1/stats/daily", get(routes::stats::get_daily_stats))
+        .route("/v1/stats/goals", get(routes::stats::get_goals_stats))
+        .route("/v1/stats/radar", get(routes::stats::get_radar_stats))
+        .route("/v1/stats/heatmap", get(routes::stats::get_heatmap_stats))
+        // Rewards
+        .route(
+            "/v1/rewards",
+            get(routes::rewards::list_rewards).post(routes::rewards::create_reward),
+        )
+        .route(
+            "/v1/rewards/price-suggestion",
+            get(routes::rewards::get_price_suggestion),
+        )
+        .route(
+            "/v1/rewards/redemptions",
+            get(routes::rewards::list_redemptions),
+        )
+        .route(
+            "/v1/rewards/{id}",
+            axum::routing::patch(routes::rewards::update_reward),
+        )
+        .route(
+            "/v1/rewards/{id}/archive",
+            post(routes::rewards::archive_reward),
+        )
+        .route(
+            "/v1/rewards/{id}/redeem",
+            post(routes::rewards::redeem_reward).layer(DefaultBodyLimit::max(1024)),
         )
         .merge(SwaggerUi::new("/v1/swagger-ui").url("/v1/api-docs/openapi.json", ApiDoc::openapi()))
         .layer(Extension(app_state))

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET created_at = LEAST(created_at, now() - interval '400 days') WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cd00f8980828c4ca29481cb334fdc108e3788e149ac6bb72870d469b684d5729"
+}

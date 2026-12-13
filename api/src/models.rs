@@ -399,3 +399,211 @@ pub struct UpdateTodoRequest {
     pub duration_minutes: Option<i32>,
     pub is_loop: Option<bool>,
 }
+
+// --- Stats DTOs ---
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct DailyStatPoint {
+    pub date: chrono::NaiveDate,
+    pub planned_minutes: i32,
+    pub done_minutes: i32,
+    pub score: Option<f64>,
+    pub moving_avg_7d: Option<f64>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct GoalDailySeries {
+    pub goal_id: uuid::Uuid,
+    pub goal_title: String,
+    pub goal_color: String,
+    pub days: Vec<DailyStatPoint>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct DailyStatsResponse {
+    pub from: chrono::NaiveDate,
+    pub to: chrono::NaiveDate,
+    pub timezone: String,
+    pub goal_id: Option<uuid::Uuid>,
+    pub history_limited: bool,
+    pub earliest_available: Option<chrono::NaiveDate>,
+    pub days: Vec<DailyStatPoint>,
+    pub goals: Vec<GoalDailySeries>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct GoalStatSummary {
+    pub goal_id: uuid::Uuid,
+    pub title: String,
+    pub color: String,
+    pub avg_score: Option<f64>,
+    pub planned_minutes: i32,
+    pub done_minutes: i32,
+    pub active_days: i32,
+    pub streak: i32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct GoalsStatsResponse {
+    pub window_days: i32,
+    pub history_limited: bool,
+    pub earliest_available: Option<chrono::NaiveDate>,
+    pub today_date: chrono::NaiveDate,
+    pub today_planned_minutes: i32,
+    pub today_done_minutes: i32,
+    pub today_score: Option<f64>,
+    pub current_streak: i32,
+    pub longest_streak: i32,
+    pub goals: Vec<GoalStatSummary>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct RadarActionStat {
+    pub action_id: uuid::Uuid,
+    pub title: String,
+    pub days_active: i32,
+    pub days_done: i32,
+    pub rate: f64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct RadarStatsResponse {
+    pub goal_id: uuid::Uuid,
+    pub goal_title: String,
+    pub goal_color: String,
+    pub days: i32,
+    pub minimum_actions: i32,
+    pub sufficient_actions: bool,
+    pub weakest_action: Option<RadarActionStat>,
+    pub actions: Vec<RadarActionStat>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct HeatmapDay {
+    pub date: chrono::NaiveDate,
+    pub planned_minutes: i32,
+    pub done_minutes: i32,
+    pub score: Option<f64>,
+    pub level: i32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct HeatmapStatsResponse {
+    pub from: chrono::NaiveDate,
+    pub to: chrono::NaiveDate,
+    pub timezone: String,
+    pub history_limited: bool,
+    pub earliest_available: Option<chrono::NaiveDate>,
+    pub days: Vec<HeatmapDay>,
+}
+
+// --- Rewards DTOs ---
+
+pub const FREE_MAX_ACTIVE_REWARDS: i64 = 5;
+pub const MIN_REWARD_PRICE_NO_ACTIONS: i32 = 10;
+pub const MAX_REWARD_PRICE: i32 = 50_000;
+pub const REWARD_RATE_LIMIT_PER_MIN: usize = 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RewardCategory {
+    Food,
+    Fun,
+    Shopping,
+    Rest,
+    Custom,
+}
+
+impl RewardCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RewardCategory::Food => "food",
+            RewardCategory::Fun => "fun",
+            RewardCategory::Shopping => "shopping",
+            RewardCategory::Rest => "rest",
+            RewardCategory::Custom => "custom",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "food" => RewardCategory::Food,
+            "fun" => RewardCategory::Fun,
+            "shopping" => RewardCategory::Shopping,
+            "rest" => RewardCategory::Rest,
+            _ => RewardCategory::Custom,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RewardResponse {
+    pub id: Uuid,
+    pub name: String,
+    pub category: RewardCategory,
+    pub price: i32,
+    pub affordable: bool,
+    pub coins_needed: i32,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ListRewardsResponse {
+    pub rewards: Vec<RewardResponse>,
+    pub coin_balance: i32,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRewardRequest {
+    pub name: String,
+    pub category: RewardCategory,
+    pub price: i32,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateRewardRequest {
+    pub name: Option<String>,
+    pub category: Option<RewardCategory>,
+    pub price: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PriceSuggestionResponse {
+    pub minimum: i32,
+    pub planned_daily_coins: i32,
+    pub average_daily_coins: f64,
+    pub days_with_data: i64,
+    pub used_fallback: bool,
+    pub small: i32,
+    pub medium: i32,
+    pub big: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RewardRedemptionResponse {
+    pub id: Uuid,
+    pub reward_id: Uuid,
+    pub reward_name: String,
+    pub category: RewardCategory,
+    pub cost_at_time: i32,
+    pub idempotency_key: Uuid,
+    pub redeemed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RedeemRewardResponse {
+    pub redemption: RewardRedemptionResponse,
+    pub coin_balance: i32,
+    pub replayed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ListRedemptionsResponse {
+    pub redemptions: Vec<RewardRedemptionResponse>,
+    pub limit: i64,
+    pub offset: i64,
+}

@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH days AS (\n            SELECT gs::date AS stat_date\n            FROM generate_series($1::date, $2::date, interval '1 day') AS gs\n        )\n        SELECT\n            a.id AS \"action_id!\",\n            a.title AS \"title!\",\n            COUNT(*) FILTER (\n                WHERE (a.created_at AT TIME ZONE $5)::date <= d.stat_date\n            )::integer AS \"days_active!\",\n            COUNT(*) FILTER (\n                WHERE (a.created_at AT TIME ZONE $5)::date <= d.stat_date\n                  AND l.status = 'done'\n            )::integer AS \"days_done!\"\n        FROM daily_actions a\n        CROSS JOIN days d\n        LEFT JOIN action_logs l\n          ON l.action_id = a.id\n         AND l.user_id = $3\n         AND l.log_date = d.stat_date\n        WHERE a.user_id = $3\n          AND a.goal_id = $4\n          AND a.is_archived = FALSE\n        GROUP BY a.id, a.title, a.created_at\n        ORDER BY a.created_at ASC, a.id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "action_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "days_active!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "days_done!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Date",
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "d029db6ea47171f6f70094d235f2716d3d1d25cfb5edb472d4d9b2fabd90554b"
+}

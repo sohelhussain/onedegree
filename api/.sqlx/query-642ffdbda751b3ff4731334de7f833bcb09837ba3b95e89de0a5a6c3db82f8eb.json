@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT coin_balance,\n               (now() AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'UTC'))::date AS \"local_today!\"\n        FROM users\n        WHERE id = $1\n        FOR UPDATE\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "coin_balance",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "local_today!",
+        "type_info": "Date"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "642ffdbda751b3ff4731334de7f833bcb09837ba3b95e89de0a5a6c3db82f8eb"
+}

@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH days AS (\n            SELECT gs::date AS stat_date\n            FROM generate_series($1::date, $2::date, interval '1 day') AS gs\n        ),\n        active_actions AS (\n            SELECT\n                a.id,\n                COALESCE(a.duration_minutes, 20)::integer AS duration_minutes,\n                (a.created_at AT TIME ZONE $4)::date AS created_date,\n                CASE\n                    WHEN a.is_archived OR g.is_archived THEN\n                        LEAST(\n                            CASE\n                                WHEN a.is_archived THEN COALESCE((a.archived_at AT TIME ZONE $4)::date, '-infinity'::date)\n                                ELSE 'infinity'::date\n                            END,\n                            CASE\n                                WHEN g.is_archived THEN COALESCE((g.archived_at AT TIME ZONE $4)::date, '-infinity'::date)\n                                ELSE 'infinity'::date\n                            END\n                        )\n                    ELSE NULL\n                END AS inactive_on_date\n            FROM daily_actions a\n            INNER JOIN goals g ON g.id = a.goal_id\n            WHERE a.user_id = $3\n              AND g.user_id = $3\n        ),\n        day_totals AS (\n            SELECT\n                d.stat_date,\n                COALESCE(SUM(a.duration_minutes), 0)::integer AS planned_minutes,\n                COALESCE(\n                    SUM(CASE WHEN l.status = 'done' THEN a.duration_minutes ELSE 0 END),\n                    0\n                )::integer AS done_minutes\n            FROM days d\n            LEFT JOIN active_actions a\n              ON a.created_date <= d.stat_date\n             AND (a.inactive_on_date IS NULL OR a.inactive_on_date > d.stat_date)\n            LEFT JOIN action_logs l\n              ON l.action_id = a.id\n             AND l.user_id = $3\n             AND l.log_date = d.stat_date\n            GROUP BY d.stat_date\n        )\n        SELECT\n            stat_date AS \"stat_date!\",\n            planned_minutes AS \"planned_minutes!\",\n            done_minutes AS \"done_minutes!\",\n            CASE\n                WHEN planned_minutes > 0 THEN\n                    LEAST(1.0, GREATEST(0.0, done_minutes::double precision / planned_minutes::double precision))\n                ELSE NULL\n            END AS score,\n            CASE\n                WHEN planned_minutes <= 0 OR done_minutes <= 0 THEN 0\n                WHEN done_minutes * 4 <= planned_minutes THEN 1\n                WHEN done_minutes * 2 <= planned_minutes THEN 2\n                WHEN done_minutes * 4 <= planned_minutes * 3 THEN 3\n                ELSE 4\n            END::integer AS \"level!\"\n        FROM day_totals\n        ORDER BY stat_date ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stat_date!",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 1,
+        "name": "planned_minutes!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "done_minutes!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "score",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 4,
+        "name": "level!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Date",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "135ae33344a65cb95e5fdffe33d77be36fe6d06a12045a9e632992e6b0d80846"
+}

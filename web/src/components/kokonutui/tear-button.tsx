@@ -162,6 +162,8 @@ export interface TearButtonProps {
   /** Print a fresh stub this many ms after confirming. Off when 0. */
   resetAfter?: number;
   stubTestId?: string;
+  /** Optional compact control rendered inside the row body (hidden once torn). */
+  bodyAction?: ReactNode;
   className?: string;
 }
 
@@ -176,6 +178,7 @@ export default function TearButton({
   onConfirm,
   resetAfter = 0,
   stubTestId,
+  bodyAction,
   className,
 }: TearButtonProps) {
   const [phase, setPhase] = useState<Phase>("idle");
@@ -594,7 +597,7 @@ export default function TearButton({
     >
       <div
         className={cn(
-          "absolute inset-y-0 left-0 flex items-center gap-3 rounded-l-2xl px-4",
+          "absolute inset-y-0 left-0 flex items-center gap-2.5 rounded-l-2xl pl-4 pr-3",
           colors.paper
         )}
         ref={bodyRef}
@@ -653,6 +656,9 @@ export default function TearButton({
             </span>
           ))}
         </span>
+        {!done && bodyAction ? (
+          <div className="shrink-0 flex items-center">{bodyAction}</div>
+        ) : null}
       </div>
 
       {phase === "torn" ? null : (
