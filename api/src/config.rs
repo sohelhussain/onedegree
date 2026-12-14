@@ -50,6 +50,7 @@ pub struct Config {
     pub mail_from: Option<String>,
     pub web_base_url: String,
     pub mail_outbox_path: String,
+    pub trust_proxy_headers: bool,
 }
 
 impl std::fmt::Debug for Config {
@@ -80,6 +81,7 @@ impl std::fmt::Debug for Config {
             .field("mail_from", &self.mail_from)
             .field("web_base_url", &self.web_base_url)
             .field("mail_outbox_path", &self.mail_outbox_path)
+            .field("trust_proxy_headers", &self.trust_proxy_headers)
             .finish()
     }
 }
@@ -349,7 +351,27 @@ impl Config {
             .collect();
 
         let jwt_secret = match non_empty("JWT_SECRET") {
-            Some(s) => s,
+            Some(s) => {
+                if app_env.is_production_like() {
+                    if s.len() < 32 {
+                        return Err(
+                            "JWT_SECRET must be at least 32 bytes in staging or production"
+                                .to_string(),
+                        );
+                    }
+                    const KNOWN_PLACEHOLDERS: &[&str] = &[
+                        "super-secure-jwt-secret-key-at-least-32-chars-long",
+                        "replace-with-a-secure-random-secret-key-at-least-32-bytes-long",
+                    ];
+                    if KNOWN_PLACEHOLDERS.contains(&s.as_str()) {
+                        return Err(
+                            "JWT_SECRET cannot use a default placeholder in staging or production"
+                                .to_string(),
+                        );
+                    }
+                }
+                s
+            }
             None => {
                 if app_env.is_production_like() {
                     return Err("JWT_SECRET is required in staging or production".to_string());
@@ -357,6 +379,13 @@ impl Config {
                 "super-secure-jwt-secret-key-at-least-32-chars-long".to_string()
             }
         };
+
+        let trust_proxy_headers = matches!(
+            non_empty("TRUST_PROXY_HEADERS")
+                .map(|v| v.to_ascii_lowercase())
+                .as_deref(),
+            Some("true" | "1" | "yes")
+        );
 
         let mail_outbox_path = non_empty("MAIL_OUTBOX_PATH")
             .unwrap_or_else(|| "/tmp/onedegree-mail-outbox.jsonl".to_string());
@@ -385,6 +414,7 @@ impl Config {
             mail_from,
             web_base_url,
             mail_outbox_path,
+            trust_proxy_headers,
         })
     }
 
@@ -688,5 +718,55 @@ mod tests {
             ("MAILER", "file"),
         ]);
         assert!(Config::try_from_lookup(map_lookup(dev_file)).is_err());
+    }
+
+    #[test]
+    fn test_production_rejects_short_or_placeholder_jwt_secret() {
+        let short_secret = HashMap::from([
+            ("APP_ENV", "production"),
+            ("CORS_ORIGIN", "https://1degree.fit"),
+            ("DATABASE_URL", "postgres://u:p@db.example/app"),
+            ("JWT_SECRET", "too-short"),
+            ("MAILER", "resend"),
+            ("RESEND_API_KEY", "re_dummy"),
+            ("MAIL_FROM", "noreply@1degree.fit"),
+            ("ADMIN_EMAILS", ""),
+            ("WEB_BASE_URL", "https://1degree.fit"),
+        ]);
+        assert!(Config::try_from_lookup(map_lookup(short_secret)).is_err());
+
+        let placeholder_secret = HashMap::from([
+            ("APP_ENV", "staging"),
+            ("CORS_ORIGIN", "https://staging.1degree.fit"),
+            ("DATABASE_URL", "postgres://u:p@db.example/app"),
+            (
+                "JWT_SECRET",
+                "replace-with-a-secure-random-secret-key-at-least-32-bytes-long",
+            ),
+            ("MAILER", "resend"),
+            ("RESEND_API_KEY", "re_dummy"),
+            ("MAIL_FROM", "noreply@1degree.fit"),
+            ("ADMIN_EMAILS", ""),
+            ("WEB_BASE_URL", "https://staging.1degree.fit"),
+        ]);
+        assert!(Config::try_from_lookup(map_lookup(placeholder_secret)).is_err());
+    }
+
+    #[test]
+    fn test_trust_proxy_headers_defaults_false_and_parses_true() {
+        let default_cfg = Config::try_from_lookup(map_lookup(HashMap::from([
+            ("APP_ENV", "development"),
+            ("CORS_ORIGIN", "http://localhost:3000"),
+        ])))
+        .unwrap();
+        assert!(!default_cfg.trust_proxy_headers);
+
+        let proxy_cfg = Config::try_from_lookup(map_lookup(HashMap::from([
+            ("APP_ENV", "development"),
+            ("CORS_ORIGIN", "http://localhost:3000"),
+            ("TRUST_PROXY_HEADERS", "true"),
+        ])))
+        .unwrap();
+        assert!(proxy_cfg.trust_proxy_headers);
     }
 }

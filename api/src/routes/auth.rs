@@ -83,8 +83,26 @@ const MAX_EMAIL_CHARS: usize = 254;
 const MAX_EMAIL_LOCAL_CHARS: usize = 64;
 const MAX_NAME_CHARS: usize = 100;
 
-fn get_client_ip(connect_info: Option<Extension<ConnectInfo<SocketAddr>>>) -> String {
-    // Do not trust spoofable X-Forwarded-For headers from direct peers.
+fn get_client_ip(
+    headers: &HeaderMap,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    trust_proxy_headers: bool,
+) -> String {
+    if trust_proxy_headers {
+        // Behind a trusted single-hop edge proxy (Cloud Run, Fly.io, Railway), the proxy
+        // appends the true peer IP to the right end of X-Forwarded-For. Reading from the
+        // right prevents clients from spoofing the leftmost entry.
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(ip) = xff
+                .rsplit(',')
+                .map(str::trim)
+                .find_map(|candidate| candidate.parse::<std::net::IpAddr>().ok())
+            {
+                return ip.to_string();
+            }
+        }
+    }
+
     connect_info
         .map(|Extension(ConnectInfo(addr))| addr.ip().to_string())
         .unwrap_or_else(|| "127.0.0.1".to_string())
@@ -160,11 +178,22 @@ fn extract_refresh_token(headers: &HeaderMap, body: &RefreshRequest) -> Option<S
         })
 }
 
-fn build_cookie_header(token: &str, max_age: i64) -> String {
-    format!(
-        "refresh_token={}; HttpOnly; Path=/v1/auth; SameSite=Lax; Max-Age={}",
-        token, max_age
-    )
+fn is_secure_cookie(state: &AppState) -> bool {
+    state.config.app_env.is_production_like() || state.config.cors_origin.starts_with("https://")
+}
+
+fn build_cookie_header(token: &str, max_age: i64, is_secure: bool) -> String {
+    if is_secure {
+        format!(
+            "refresh_token={}; HttpOnly; Path=/v1/auth; SameSite=Lax; Secure; Max-Age={}",
+            token, max_age
+        )
+    } else {
+        format!(
+            "refresh_token={}; HttpOnly; Path=/v1/auth; SameSite=Lax; Max-Age={}",
+            token, max_age
+        )
+    }
 }
 
 const GENERIC_GOOGLE_LINK_ERROR: &str = "This Google account cannot be used to sign in.";
@@ -181,8 +210,20 @@ const GENERIC_GOOGLE_LINK_ERROR: &str = "This Google account cannot be used to s
 )]
 pub async fn google_auth(
     Extension(state): Extension<Arc<AppState>>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(payload): Json<GoogleAuthRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
+    state
+        .rate_limiter
+        .check(
+            &format!("google_auth:{}", ip),
+            30,
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
+
     let claims = state.google_verifier.verify(&payload.id_token).await?;
 
     let mut tx = state.pool.begin().await?;
@@ -461,7 +502,11 @@ pub async fn google_auth(
 
     tx.commit().await?;
 
-    let cookie = build_cookie_header(&raw_refresh, state.config.jwt_refresh_expiration_secs);
+    let cookie = build_cookie_header(
+        &raw_refresh,
+        state.config.jwt_refresh_expiration_secs,
+        is_secure_cookie(&state),
+    );
     let mut headers = HeaderMap::new();
     headers.insert(SET_COOKIE, cookie.parse().unwrap());
 
@@ -488,10 +533,10 @@ pub async fn google_auth(
 pub async fn register(
     Extension(state): Extension<Arc<AppState>>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(payload): Json<RegisterRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // 1. Rate limiting (peer socket IP; ignores spoofed X-Forwarded-For)
-    let ip = get_client_ip(connect_info);
+    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
     state
         .rate_limiter
         .check(
@@ -666,7 +711,11 @@ async fn issue_session_response(
     .execute(&state.pool)
     .await?;
 
-    let cookie = build_cookie_header(&raw_refresh, state.config.jwt_refresh_expiration_secs);
+    let cookie = build_cookie_header(
+        &raw_refresh,
+        state.config.jwt_refresh_expiration_secs,
+        is_secure_cookie(state),
+    );
     let mut response_headers = HeaderMap::new();
     response_headers.insert(SET_COOKIE, cookie.parse().unwrap());
 
@@ -693,10 +742,10 @@ async fn issue_session_response(
 pub async fn login(
     Extension(state): Extension<Arc<AppState>>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(payload): Json<LoginRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // 1. Rate limiting (peer socket IP; ignores spoofed X-Forwarded-For)
-    let ip = get_client_ip(connect_info);
+    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
     state
         .rate_limiter
         .check(
@@ -804,8 +853,19 @@ pub async fn login(
 )]
 pub async fn verify_email(
     Extension(state): Extension<Arc<AppState>>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(payload): Json<VerifyEmailRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
+    state
+        .rate_limiter
+        .check(
+            &format!("verify_email:{}", ip),
+            20,
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
     if payload.token.trim().is_empty() || payload.password.is_empty() {
         return Err(ApiError::BadRequest(
             "Verification token and password are required.".into(),
@@ -948,9 +1008,10 @@ pub async fn verify_email(
 pub async fn resend_verification(
     Extension(state): Extension<Arc<AppState>>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(payload): Json<ResendVerificationRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let ip = get_client_ip(connect_info);
+    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
     state
         .rate_limiter
         .check(
@@ -1063,9 +1124,10 @@ pub async fn resend_verification(
 pub async fn forgot_password(
     Extension(state): Extension<Arc<AppState>>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(payload): Json<ForgotPasswordRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let ip = get_client_ip(connect_info);
+    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
     state
         .rate_limiter
         .check(
@@ -1148,8 +1210,19 @@ pub async fn forgot_password(
 )]
 pub async fn reset_password(
     Extension(state): Extension<Arc<AppState>>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(payload): Json<ResetPasswordRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
+    state
+        .rate_limiter
+        .check(
+            &format!("reset_password:{}", ip),
+            20,
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
     password::validate_password_length(&payload.new_password)?;
 
     let token_hash = jwt::hash_refresh_token(&payload.token);
@@ -1228,10 +1301,21 @@ pub async fn reset_password(
 )]
 pub async fn refresh_token(
     Extension(state): Extension<Arc<AppState>>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     body: Option<Json<RefreshRequest>>,
 ) -> Result<impl IntoResponse, ApiError> {
     verify_csrf_origin(&headers, &state.config.cors_origin)?;
+
+    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
+    state
+        .rate_limiter
+        .check(
+            &format!("refresh_token:{}", ip),
+            60,
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
 
     let req_body = body.map(|b| b.0).unwrap_or_default();
     let raw_token = extract_refresh_token(&headers, &req_body)
@@ -1333,7 +1417,11 @@ pub async fn refresh_token(
 
     tx.commit().await?;
 
-    let cookie = build_cookie_header(&new_raw_refresh, state.config.jwt_refresh_expiration_secs);
+    let cookie = build_cookie_header(
+        &new_raw_refresh,
+        state.config.jwt_refresh_expiration_secs,
+        is_secure_cookie(&state),
+    );
     let mut response_headers = HeaderMap::new();
     response_headers.insert(SET_COOKIE, cookie.parse().unwrap());
 
@@ -1377,12 +1465,8 @@ pub async fn logout(
     }
 
     let mut response_headers = HeaderMap::new();
-    response_headers.insert(
-        SET_COOKIE,
-        "refresh_token=; HttpOnly; Path=/v1/auth; SameSite=Lax; Max-Age=0"
-            .parse()
-            .unwrap(),
-    );
+    let clear_cookie = build_cookie_header("", 0, is_secure_cookie(&state));
+    response_headers.insert(SET_COOKIE, clear_cookie.parse().unwrap());
 
     Ok((
         response_headers,

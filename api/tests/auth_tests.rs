@@ -3196,3 +3196,273 @@ async fn test_google_auth_parallel_new_email_creates_one_user() {
         .unwrap();
     jwks_server.abort();
 }
+
+#[tokio::test]
+async fn test_production_hides_swagger_sets_secure_cookie_and_security_headers() {
+    let db_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/onedegree".to_string());
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await
+        .unwrap();
+
+    let prod_cfg = Config::try_from_lookup(|k| match k {
+        "APP_ENV" => Some("production".to_string()),
+        "DATABASE_URL" => Some(db_url.clone()),
+        "CORS_ORIGIN" => Some("https://1degree.fit".to_string()),
+        "WEB_BASE_URL" => Some("https://1degree.fit".to_string()),
+        "MAILER" => Some("resend".to_string()),
+        "RESEND_API_KEY" => Some("re_test_dummy_key".to_string()),
+        "MAIL_FROM" => Some("noreply@1degree.fit".to_string()),
+        "ADMIN_EMAILS" => Some("".to_string()),
+        "JWT_SECRET" => Some("a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718".to_string()),
+        _ => None,
+    })
+    .unwrap();
+
+    let state = Arc::new(AppState {
+        pool: pool.clone(),
+        config: prod_cfg,
+        google_verifier: GoogleVerifier::new("test-client-id".into()),
+        mailer: Arc::new(ConsoleMailer::default()),
+        rate_limiter: RateLimiter::new(),
+    });
+    let app = create_router(state.clone());
+
+    // 1. Swagger UI and OpenAPI JSON are disabled in production
+    let swagger_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/swagger-ui/")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(swagger_res.status(), StatusCode::NOT_FOUND);
+
+    let openapi_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/api-docs/openapi.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(openapi_res.status(), StatusCode::NOT_FOUND);
+
+    // 2. Security headers exist on /health
+    let health_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health_res.status(), StatusCode::OK);
+    assert_eq!(
+        health_res.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+    assert_eq!(health_res.headers().get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(
+        health_res.headers().get("referrer-policy").unwrap(),
+        "no-referrer"
+    );
+    assert_eq!(
+        health_res
+            .headers()
+            .get("cross-origin-resource-policy")
+            .unwrap(),
+        "same-site"
+    );
+
+    // 3. Refresh and logout cookies include Secure in production
+    let user = create_test_user(&state).await;
+    let raw_token = jwt::generate_refresh_token();
+    let hash = jwt::hash_refresh_token(&raw_token);
+    sqlx::query!(
+        "INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)",
+        user.id,
+        hash,
+        Utc::now() + Duration::days(30)
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let refresh_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/refresh")
+                .header(ORIGIN, "https://1degree.fit")
+                .header(COOKIE, format!("refresh_token={}", raw_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refresh_res.status(), StatusCode::OK);
+    let set_cookie = refresh_res
+        .headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(set_cookie.contains("; Secure;"));
+    assert!(set_cookie.contains("HttpOnly"));
+
+    let logout_res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/logout")
+                .header(ORIGIN, "https://1degree.fit")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(logout_res.status(), StatusCode::OK);
+    let clear_cookie = logout_res
+        .headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(clear_cookie.contains("; Secure;"));
+    assert!(clear_cookie.contains("Max-Age=0"));
+
+    sqlx::query!("DELETE FROM users WHERE id = $1", user.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn test_trusted_proxy_uses_rightmost_xff_ip_and_ignores_spoofed_leftmost() {
+    let db_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/onedegree".to_string());
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await
+        .unwrap();
+
+    let config = Config::try_from_lookup(|k| match k {
+        "APP_ENV" => Some("test".to_string()),
+        "DATABASE_URL" => Some(db_url.clone()),
+        "CORS_ORIGIN" => Some("http://localhost:3000".to_string()),
+        "MAILER" => Some("console".to_string()),
+        "ADMIN_EMAILS" => Some("".to_string()),
+        "TRUST_PROXY_HEADERS" => Some("true".to_string()),
+        _ => None,
+    })
+    .unwrap();
+
+    let state = Arc::new(AppState {
+        pool,
+        config,
+        google_verifier: GoogleVerifier::new("test-client-id".into()),
+        mailer: Arc::new(ConsoleMailer::default()),
+        rate_limiter: RateLimiter::new(),
+    });
+    let app = create_router(state);
+
+    // Client spoofs leftmost X-Forwarded-For IP on every attempt while edge proxy appends
+    // real client IP 198.51.100.42 on the right: rate limiter must still block after 10 attempts.
+    for i in 0..10 {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/login")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("x-forwarded-for", format!("10.0.0.{}, 198.51.100.42", i + 1))
+                    .body(Body::from(
+                        serde_json::to_vec(
+                            &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
+                        )
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let blocked = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", "203.0.113.9, 198.51.100.42")
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // Different real rightmost IP is not blocked by the attacker's IP
+    let other_user = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", "198.51.100.99")
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(other_user.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn test_global_body_limit_rejects_oversized_payload() {
+    let (app, _state) = setup_test_app().await;
+    let oversized_email = "a".repeat(2 * 1024 * 1024 + 1024);
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "email": oversized_email, "password": "Password123!" }))
+                        .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
