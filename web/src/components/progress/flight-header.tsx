@@ -2,6 +2,7 @@
 
 import { useReducedMotion } from "motion/react";
 import { Flame, Plane } from "lucide-react";
+import { Route } from "@/components/brand/route";
 import type { GoalsStatsResponse } from "@/lib/types";
 import { formatPct } from "./date-utils";
 
@@ -15,17 +16,10 @@ export function FlightHeader({ stats, loading }: FlightHeaderProps) {
 
   const score = stats?.today_score ?? null;
   const pct = score != null ? Math.round(score * 100) : 0;
-  const clampedFraction = Math.max(0, Math.min(1, score ?? 0));
   const planned = stats?.today_planned_minutes ?? 0;
   const done = stats?.today_done_minutes ?? 0;
   const streak = stats?.current_streak ?? 0;
   const longestStreak = stats?.longest_streak ?? 0;
-
-  // Quadratic Bezier point along flight path P0=(18,44), P1=(140,8), P2=(262,44)
-  const t = clampedFraction;
-  const oneMinusT = 1 - t;
-  const markerX = oneMinusT * oneMinusT * 18 + 2 * oneMinusT * t * 140 + t * t * 262;
-  const markerY = oneMinusT * oneMinusT * 44 + 2 * oneMinusT * t * 8 + t * t * 44;
 
   return (
     <section
@@ -95,50 +89,15 @@ export function FlightHeader({ stats, loading }: FlightHeaderProps) {
           <span>100%</span>
         </div>
 
-        <svg
-          viewBox="0 0 280 56"
-          className="w-full h-14 overflow-visible"
-          role="img"
-          aria-label={
+        <Route
+          progress={score}
+          reducedMotion={Boolean(shouldReduceMotion)}
+          label={
             score == null
               ? "Flight route on rest day: 0 planned minutes today"
               : `Flight route progress: ${pct}% completed toward today's course`
           }
-        >
-          <path
-            d="M 18 44 Q 140 8 262 44"
-            fill="none"
-            stroke="var(--border-subtle)"
-            strokeWidth="2.5"
-            strokeDasharray="4 4"
-          />
-          <path
-            d="M 18 44 Q 140 8 262 44"
-            fill="none"
-            stroke="var(--accent-course)"
-            strokeWidth="3"
-            strokeLinecap="round"
-            pathLength={100}
-            strokeDasharray="100"
-            strokeDashoffset={100 - clampedFraction * 100}
-            style={{
-              transition: shouldReduceMotion
-                ? "none"
-                : "stroke-dashoffset 500ms ease-out",
-            }}
-          />
-          <circle cx="18" cy="44" r="3.5" fill="var(--text-muted)" />
-          <circle cx="262" cy="44" r="3.5" fill="var(--border-subtle)" />
-          <g
-            transform={`translate(${markerX.toFixed(1)}, ${markerY.toFixed(1)})`}
-            style={{
-              transition: shouldReduceMotion ? "none" : "transform 500ms ease-out",
-            }}
-          >
-            <circle r="7" fill="var(--accent-course)" fillOpacity="0.22" />
-            <circle r="4" fill="var(--accent-course)" />
-          </g>
-        </svg>
+        />
       </div>
     </section>
   );

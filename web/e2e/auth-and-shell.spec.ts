@@ -677,6 +677,28 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
         body: JSON.stringify({ rewards: [], coin_balance: 42 }),
       });
     });
+    await page.route("**/v1/day-summary**", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          date: "2026-12-05",
+          planned_actions: 0,
+          done_actions: 0,
+          planned_minutes: 0,
+          done_minutes: 0,
+          is_complete: false,
+          coins_earned_net: 0,
+          streak_current: 0,
+          course_days_total: 0,
+          is_course_day: false,
+          next_stamp_day: 1,
+          days_to_next_stamp: 1,
+          previous_day_planned_minutes: 0,
+          previous_day_done_minutes: 0,
+        }),
+      });
+    });
 
     await page.goto("/today");
     await expect(page.getByTestId("you-gave-heading")).toBeVisible();

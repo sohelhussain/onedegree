@@ -754,7 +754,11 @@ test.describe("Today countdown persistence and confirmation regressions", () => 
     });
     expect(storedAfterTear).toBeNull();
 
-    // Clean check with toast helper
+    // Clean check with toast helper (dismiss Day-complete dialog if auto-opened on tearing last habit)
+    const dayCompleteDone = page.getByTestId("day-complete-done-button");
+    if (await dayCompleteDone.isVisible()) {
+      await dayCompleteDone.click();
+    }
     await openAvatarSheet(page);
     await page.keyboard.press("Escape");
     expect(consoleErrors).toEqual([]);

@@ -37,18 +37,26 @@ pub struct User {
     pub updated_at: DateTime<Utc>,
 }
 
-pub fn has_premium(user: &User) -> bool {
-    if user.role == UserRole::Admin {
+pub fn has_premium_fields(
+    role: UserRole,
+    is_premium: bool,
+    premium_until: Option<DateTime<Utc>>,
+) -> bool {
+    if role == UserRole::Admin {
         return true;
     }
-    if user.is_premium {
-        match user.premium_until {
+    if is_premium {
+        match premium_until {
             None => true,
             Some(until) => until > Utc::now(),
         }
     } else {
         false
     }
+}
+
+pub fn has_premium(user: &User) -> bool {
+    has_premium_fields(user.role, user.is_premium, user.premium_until)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -495,6 +503,24 @@ pub struct HeatmapStatsResponse {
     pub history_limited: bool,
     pub earliest_available: Option<chrono::NaiveDate>,
     pub days: Vec<HeatmapDay>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct DaySummaryResponse {
+    pub date: chrono::NaiveDate,
+    pub planned_actions: i32,
+    pub done_actions: i32,
+    pub planned_minutes: i32,
+    pub done_minutes: i32,
+    pub is_complete: bool,
+    pub coins_earned_net: i32,
+    pub streak_current: i32,
+    pub course_days_total: i32,
+    pub is_course_day: bool,
+    pub next_stamp_day: Option<i32>,
+    pub days_to_next_stamp: Option<i32>,
+    pub previous_day_planned_minutes: i32,
+    pub previous_day_done_minutes: i32,
 }
 
 // --- Rewards DTOs ---

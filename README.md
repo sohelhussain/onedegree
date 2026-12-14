@@ -66,6 +66,9 @@ onedegree/
 3. Open the printed `http://<ip>:3000` URL in your phone's browser.
 4. **Google sign-in cannot work on an IP address**, so use email sign-in on your phone.
 
+### Day-Complete & Share Card
+- Completing all planned habits on Today computes Day `N` course progress via `GET /v1/day-summary` and opens the Day-complete celebration sheet/dialog (using original SVG `<Pilot />` & `<Route />` visuals) with an optional client-side `1080×1350` PNG share card (`1degree-day-N.png`) that never includes email, account profile, habit titles, or trigger notes.
+
 ---
 
 ## Required Environment Variables

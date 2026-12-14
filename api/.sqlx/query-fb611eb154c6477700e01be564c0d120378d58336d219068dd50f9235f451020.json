@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO coin_transactions (user_id, amount, ref_type, ref_id, award_date, description)\n        VALUES ($1, -50, 'reward_redeem', $2, $3, 'Test reward')\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Date"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fb611eb154c6477700e01be564c0d120378d58336d219068dd50f9235f451020"
+}
