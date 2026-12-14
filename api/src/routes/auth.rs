@@ -86,26 +86,42 @@ const MAX_NAME_CHARS: usize = 100;
 fn get_client_ip(
     headers: &HeaderMap,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
-    trust_proxy_headers: bool,
+    config: &crate::config::Config,
 ) -> String {
-    if trust_proxy_headers {
-        // Behind a trusted single-hop edge proxy (Cloud Run, Fly.io, Railway), the proxy
-        // appends the true peer IP to the right end of X-Forwarded-For. Reading from the
-        // right prevents clients from spoofing the leftmost entry.
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(ip) = xff
-                .rsplit(',')
-                .map(str::trim)
-                .find_map(|candidate| candidate.parse::<std::net::IpAddr>().ok())
-            {
+    let peer_ip = || {
+        connect_info
+            .map(|Extension(ConnectInfo(addr))| addr.ip().to_string())
+            .unwrap_or_else(|| "127.0.0.1".to_string())
+    };
+
+    if !config.trust_proxy_headers {
+        return peer_ip();
+    }
+
+    if let Some(ref hdr_name) = config.trust_client_ip_header {
+        if let Some(raw_val) = headers.get(hdr_name.as_str()).and_then(|v| v.to_str().ok()) {
+            if let Ok(ip) = raw_val.trim().parse::<std::net::IpAddr>() {
                 return ip.to_string();
             }
         }
     }
 
-    connect_info
-        .map(|Extension(ConnectInfo(addr))| addr.ip().to_string())
-        .unwrap_or_else(|| "127.0.0.1".to_string())
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        let entries: Vec<&str> = xff.split(',').map(str::trim).collect();
+        let hops = config.trusted_proxy_hops.max(1);
+        if entries.len() >= hops {
+            let trusted_suffix = &entries[entries.len() - hops..];
+            let parsed: Vec<std::net::IpAddr> = trusted_suffix
+                .iter()
+                .filter_map(|candidate| candidate.parse::<std::net::IpAddr>().ok())
+                .collect();
+            if parsed.len() == hops {
+                return parsed[0].to_string();
+            }
+        }
+    }
+
+    peer_ip()
 }
 
 fn validate_and_normalize_email(raw: &str) -> Result<String, ApiError> {
@@ -214,7 +230,7 @@ pub async fn google_auth(
     headers: HeaderMap,
     Json(payload): Json<GoogleAuthRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
+    let ip = get_client_ip(&headers, connect_info, &state.config);
     state
         .rate_limiter
         .check(
@@ -536,7 +552,7 @@ pub async fn register(
     headers: HeaderMap,
     Json(payload): Json<RegisterRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
+    let ip = get_client_ip(&headers, connect_info, &state.config);
     state
         .rate_limiter
         .check(
@@ -745,7 +761,7 @@ pub async fn login(
     headers: HeaderMap,
     Json(payload): Json<LoginRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
+    let ip = get_client_ip(&headers, connect_info, &state.config);
     state
         .rate_limiter
         .check(
@@ -857,7 +873,7 @@ pub async fn verify_email(
     headers: HeaderMap,
     Json(payload): Json<VerifyEmailRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
+    let ip = get_client_ip(&headers, connect_info, &state.config);
     state
         .rate_limiter
         .check(
@@ -1011,7 +1027,7 @@ pub async fn resend_verification(
     headers: HeaderMap,
     Json(payload): Json<ResendVerificationRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
+    let ip = get_client_ip(&headers, connect_info, &state.config);
     state
         .rate_limiter
         .check(
@@ -1127,7 +1143,7 @@ pub async fn forgot_password(
     headers: HeaderMap,
     Json(payload): Json<ForgotPasswordRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
+    let ip = get_client_ip(&headers, connect_info, &state.config);
     state
         .rate_limiter
         .check(
@@ -1214,7 +1230,7 @@ pub async fn reset_password(
     headers: HeaderMap,
     Json(payload): Json<ResetPasswordRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
+    let ip = get_client_ip(&headers, connect_info, &state.config);
     state
         .rate_limiter
         .check(
@@ -1307,7 +1323,7 @@ pub async fn refresh_token(
 ) -> Result<impl IntoResponse, ApiError> {
     verify_csrf_origin(&headers, &state.config.cors_origin)?;
 
-    let ip = get_client_ip(&headers, connect_info, state.config.trust_proxy_headers);
+    let ip = get_client_ip(&headers, connect_info, &state.config);
     state
         .rate_limiter
         .check(

@@ -17,36 +17,44 @@ function resolveApiOrigin(): string {
 
 const isDev = process.env.NODE_ENV === "development";
 const apiOrigin = resolveApiOrigin();
-const isHttpsDeploy = apiOrigin.startsWith("https://") || process.env.VERCEL === "1";
 
-const scriptSrc = [
-  "'self'",
-  "'unsafe-inline'",
-  ...(isDev ? ["'unsafe-eval'"] : []),
-  "https://accounts.google.com/gsi/client",
-].join(" ");
-
-const connectSrc = [
-  "'self'",
-  apiOrigin,
-  "https://accounts.google.com",
-  "https://oauth2.googleapis.com",
-  ...(isDev ? ["ws://localhost:*", "ws://127.0.0.1:*", "http://localhost:*", "http://127.0.0.1:*"] : []),
-].join(" ");
-
-const contentSecurityPolicy = [
+// Strict policy used in production builds (no 'unsafe-eval', no localhost/ws wildcards,
+// no unused Google avatar hosts).
+// - img-src allows 'data:' for SVG displacement map URIs in chart tooltips (liquid-glass.tsx)
+//   and 'blob:' for client-side canvas PNG share card previews.
+// - HSTS is intentionally NOT emitted by the app; it will be enabled at Cloudflare once the
+//   custom domain serves cleanly over HTTPS, starting with a short max-age.
+const prodContentSecurityPolicy = [
   "default-src 'self'",
-  `script-src ${scriptSrc}`,
+  "script-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/client",
   "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style",
-  "img-src 'self' data: blob: https://lh3.googleusercontent.com https://*.googleusercontent.com",
+  "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  `connect-src ${connectSrc}`,
+  `connect-src 'self' ${apiOrigin} https://accounts.google.com https://oauth2.googleapis.com`,
   "frame-src 'self' https://accounts.google.com",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'self'",
   "frame-ancestors 'none'",
 ].join("; ");
+
+// Relaxed policy used only during local development (adds 'unsafe-eval' for Next/Turbopack HMR
+// and local WebSocket/HTTP origins for hot reload and LAN dev).
+const devContentSecurityPolicy = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://accounts.google.com/gsi/client",
+  "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  `connect-src 'self' ${apiOrigin} https://accounts.google.com https://oauth2.googleapis.com ws://localhost:* ws://127.0.0.1:* http://localhost:* http://127.0.0.1:*`,
+  "frame-src 'self' https://accounts.google.com",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+const contentSecurityPolicy = isDev ? devContentSecurityPolicy : prodContentSecurityPolicy;
 
 const nextConfig: NextConfig = {
   ...(allowedDevOrigins ? { allowedDevOrigins } : {}),
@@ -59,18 +67,6 @@ const nextConfig: NextConfig = {
         as: "*.css",
       },
     },
-  },
-  images: {
-    remotePatterns: [
-      {
-        protocol: "https",
-        hostname: "lh3.googleusercontent.com",
-      },
-      {
-        protocol: "https",
-        hostname: "*.googleusercontent.com",
-      },
-    ],
   },
   async headers() {
     const baseHeaders = [
@@ -98,14 +94,6 @@ const nextConfig: NextConfig = {
         key: "Cross-Origin-Opener-Policy",
         value: "same-origin-allow-popups",
       },
-      ...(isHttpsDeploy
-        ? [
-            {
-              key: "Strict-Transport-Security",
-              value: "max-age=300; includeSubDomains",
-            },
-          ]
-        : []),
     ];
 
     return [

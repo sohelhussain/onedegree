@@ -3391,7 +3391,10 @@ async fn test_trusted_proxy_uses_rightmost_xff_ip_and_ignores_spoofed_leftmost()
                     .method("POST")
                     .uri("/v1/auth/login")
                     .header(CONTENT_TYPE, "application/json")
-                    .header("x-forwarded-for", format!("10.0.0.{}, 198.51.100.42", i + 1))
+                    .header(
+                        "x-forwarded-for",
+                        format!("10.0.0.{}, 198.51.100.42", i + 1),
+                    )
                     .body(Body::from(
                         serde_json::to_vec(
                             &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
@@ -3447,6 +3450,208 @@ async fn test_trusted_proxy_uses_rightmost_xff_ip_and_ignores_spoofed_leftmost()
 }
 
 #[tokio::test]
+async fn test_trusted_proxy_hops_ipv6_invalid_short_chain_and_client_ip_header() {
+    let db_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/onedegree".to_string());
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await
+        .unwrap();
+
+    // 1. When TRUST_PROXY_HEADERS=false, both XFF and cf-connecting-ip are ignored in favor of peer IP
+    let untrusted_cfg = Config::try_from_lookup(|k| match k {
+        "APP_ENV" => Some("test".to_string()),
+        "DATABASE_URL" => Some(db_url.clone()),
+        "CORS_ORIGIN" => Some("http://localhost:3000".to_string()),
+        "MAILER" => Some("console".to_string()),
+        "ADMIN_EMAILS" => Some("".to_string()),
+        "TRUST_PROXY_HEADERS" => Some("false".to_string()),
+        "TRUST_CLIENT_IP_HEADER" => Some("cf-connecting-ip".to_string()),
+        _ => None,
+    })
+    .unwrap();
+    let untrusted_app = create_router(Arc::new(AppState {
+        pool: pool.clone(),
+        config: untrusted_cfg,
+        google_verifier: GoogleVerifier::new("test-client-id".into()),
+        mailer: Arc::new(ConsoleMailer::default()),
+        rate_limiter: RateLimiter::new(),
+    }));
+    for i in 0..10 {
+        let res = untrusted_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/login")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("cf-connecting-ip", format!("198.51.100.{}", i + 10))
+                    .header("x-forwarded-for", format!("203.0.113.{}", i + 10))
+                    .body(Body::from(
+                        serde_json::to_vec(
+                            &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
+                        )
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+    let untrusted_blocked = untrusted_app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header("cf-connecting-ip", "198.51.100.250")
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(untrusted_blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // 2. TRUSTED_PROXY_HOPS=2: picks 2nd from right across multi-entry IPv6 + whitespace, falls back on invalid/short XFF,
+    // and prioritizes TRUST_CLIENT_IP_HEADER when set.
+    let hop2_cfg = Config::try_from_lookup(|k| match k {
+        "APP_ENV" => Some("test".to_string()),
+        "DATABASE_URL" => Some(db_url.clone()),
+        "CORS_ORIGIN" => Some("http://localhost:3000".to_string()),
+        "MAILER" => Some("console".to_string()),
+        "ADMIN_EMAILS" => Some("".to_string()),
+        "TRUST_PROXY_HEADERS" => Some("true".to_string()),
+        "TRUSTED_PROXY_HOPS" => Some("2".to_string()),
+        "TRUST_CLIENT_IP_HEADER" => Some("cf-connecting-ip".to_string()),
+        _ => None,
+    })
+    .unwrap();
+    let hop2_app = create_router(Arc::new(AppState {
+        pool,
+        config: hop2_cfg,
+        google_verifier: GoogleVerifier::new("test-client-id".into()),
+        mailer: Arc::new(ConsoleMailer::default()),
+        rate_limiter: RateLimiter::new(),
+    }));
+
+    // Multi-entry XFF with IPv6 client (2nd from right = 2001:db8::42) + whitespace
+    for i in 0..10 {
+        let res = hop2_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/login")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header(
+                        "x-forwarded-for",
+                        format!(" 10.0.0.{} ,   2001:db8::42 , 172.16.0.5 ", i + 1),
+                    )
+                    .body(Body::from(
+                        serde_json::to_vec(
+                            &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
+                        )
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+    let blocked_v6 = hop2_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", " 2001:db8::42 ,  172.16.0.9 ")
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked_v6.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // Priority: cf-connecting-ip (198.51.100.77) overrides the blocked XFF IPv6 bucket
+    let cf_res = hop2_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header("cf-connecting-ip", " 198.51.100.77 ")
+                .header("x-forwarded-for", "2001:db8::42, 172.16.0.5")
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cf_res.status(), StatusCode::UNAUTHORIZED);
+
+    // Invalid entry in trusted suffix or fewer entries than hops falls back to peer IP (127.0.0.1).
+    // Saturate peer IP via short XFF chains (1 entry < 2 hops), then confirm invalid suffix hits same peer bucket!
+    for _ in 0..10 {
+        let short_res = hop2_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/login")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("x-forwarded-for", "192.0.2.88")
+                    .body(Body::from(
+                        serde_json::to_vec(
+                            &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
+                        )
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(short_res.status(), StatusCode::UNAUTHORIZED);
+    }
+    let invalid_fallback = hop2_app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", "192.0.2.99, not-an-ip, 172.16.0.5")
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid_fallback.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
 async fn test_global_body_limit_rejects_oversized_payload() {
     let (app, _state) = setup_test_app().await;
     let oversized_email = "a".repeat(2 * 1024 * 1024 + 1024);
@@ -3457,8 +3662,10 @@ async fn test_global_body_limit_rejects_oversized_payload() {
                 .uri("/v1/auth/login")
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    serde_json::to_vec(&json!({ "email": oversized_email, "password": "Password123!" }))
-                        .unwrap(),
+                    serde_json::to_vec(
+                        &json!({ "email": oversized_email, "password": "Password123!" }),
+                    )
+                    .unwrap(),
                 ))
                 .unwrap(),
         )

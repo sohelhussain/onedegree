@@ -35,15 +35,18 @@ impl RateLimiter {
 
             if map.len() >= MAX_TRACKED_KEYS {
                 let overflow = map.len() - MAX_TRACKED_KEYS + 1;
-                let mut candidates: Vec<(String, Instant)> = map
+                let mut candidates: Vec<(String, usize, Instant)> = map
                     .iter()
                     .map(|(k, entries)| {
                         let max_exp = entries.iter().copied().max().unwrap_or(now);
-                        (k.clone(), max_exp)
+                        (k.clone(), entries.len(), max_exp)
                     })
                     .collect();
-                candidates.sort_by_key(|(_, exp)| *exp);
-                for (evict_key, _) in candidates.into_iter().take(overflow) {
+                // Evict low-hit/coldest keys (earliest expiry first within same count) so
+                // saturated/active attackers inside their window cannot wipe their own bucket
+                // by flooding distinct 1-hit keys.
+                candidates.sort_by_key(|(_, count, exp)| (*count, *exp));
+                for (evict_key, _, _) in candidates.into_iter().take(overflow) {
                     map.remove(&evict_key);
                 }
             }
@@ -68,6 +71,11 @@ impl RateLimiter {
     pub async fn len(&self) -> usize {
         self.attempts.lock().await.len()
     }
+
+    #[cfg(test)]
+    pub async fn is_empty(&self) -> bool {
+        self.attempts.lock().await.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -90,5 +98,38 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(limiter.len().await, 1);
+    }
+
+    #[tokio::test]
+    async fn test_rate_limiter_preserves_hot_key_under_20000_distinct_keys() {
+        let limiter = RateLimiter::new();
+        for _ in 0..5 {
+            limiter
+                .check("hot:attacker", 5, Duration::from_secs(60))
+                .await
+                .unwrap();
+        }
+        assert!(
+            limiter
+                .check("hot:attacker", 5, Duration::from_secs(60))
+                .await
+                .is_err()
+        );
+
+        for i in 0..20_000 {
+            limiter
+                .check(&format!("cold:{i}"), 5, Duration::from_secs(60))
+                .await
+                .unwrap();
+        }
+
+        assert!(limiter.len().await <= MAX_TRACKED_KEYS);
+        assert!(
+            limiter
+                .check("hot:attacker", 5, Duration::from_secs(60))
+                .await
+                .is_err(),
+            "Eviction must not reset a saturated active key under a 20k distinct-key flood"
+        );
     }
 }

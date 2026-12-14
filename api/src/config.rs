@@ -51,6 +51,8 @@ pub struct Config {
     pub web_base_url: String,
     pub mail_outbox_path: String,
     pub trust_proxy_headers: bool,
+    pub trusted_proxy_hops: usize,
+    pub trust_client_ip_header: Option<String>,
 }
 
 impl std::fmt::Debug for Config {
@@ -82,6 +84,8 @@ impl std::fmt::Debug for Config {
             .field("web_base_url", &self.web_base_url)
             .field("mail_outbox_path", &self.mail_outbox_path)
             .field("trust_proxy_headers", &self.trust_proxy_headers)
+            .field("trusted_proxy_hops", &self.trusted_proxy_hops)
+            .field("trust_client_ip_header", &self.trust_client_ip_header)
             .finish()
     }
 }
@@ -387,6 +391,37 @@ impl Config {
             Some("true" | "1" | "yes")
         );
 
+        let trusted_proxy_hops = match non_empty("TRUSTED_PROXY_HOPS") {
+            Some(raw) => {
+                let parsed: usize = raw.parse().map_err(|_| {
+                    format!("TRUSTED_PROXY_HOPS must be a positive integer (1..=16), got '{raw}'")
+                })?;
+                if parsed == 0 || parsed > 16 {
+                    return Err(format!(
+                        "TRUSTED_PROXY_HOPS must be between 1 and 16, got '{raw}'"
+                    ));
+                }
+                parsed
+            }
+            None => 1,
+        };
+
+        let trust_client_ip_header = match non_empty("TRUST_CLIENT_IP_HEADER") {
+            Some(raw) => {
+                let normalized = raw.trim().to_ascii_lowercase();
+                if normalized == "x-forwarded-for" {
+                    return Err(
+                        "TRUST_CLIENT_IP_HEADER cannot be 'x-forwarded-for'; use TRUSTED_PROXY_HOPS for XFF chains".to_string(),
+                    );
+                }
+                axum::http::HeaderName::from_bytes(normalized.as_bytes()).map_err(|_| {
+                    format!("TRUST_CLIENT_IP_HEADER is not a valid HTTP header name: '{raw}'")
+                })?;
+                Some(normalized)
+            }
+            None => None,
+        };
+
         let mail_outbox_path = non_empty("MAIL_OUTBOX_PATH")
             .unwrap_or_else(|| "/tmp/onedegree-mail-outbox.jsonl".to_string());
 
@@ -415,6 +450,8 @@ impl Config {
             web_base_url,
             mail_outbox_path,
             trust_proxy_headers,
+            trusted_proxy_hops,
+            trust_client_ip_header,
         })
     }
 
@@ -760,13 +797,46 @@ mod tests {
         ])))
         .unwrap();
         assert!(!default_cfg.trust_proxy_headers);
+        assert_eq!(default_cfg.trusted_proxy_hops, 1);
+        assert_eq!(default_cfg.trust_client_ip_header, None);
 
         let proxy_cfg = Config::try_from_lookup(map_lookup(HashMap::from([
             ("APP_ENV", "development"),
             ("CORS_ORIGIN", "http://localhost:3000"),
             ("TRUST_PROXY_HEADERS", "true"),
+            ("TRUSTED_PROXY_HOPS", "2"),
+            ("TRUST_CLIENT_IP_HEADER", "CF-Connecting-IP"),
         ])))
         .unwrap();
         assert!(proxy_cfg.trust_proxy_headers);
+        assert_eq!(proxy_cfg.trusted_proxy_hops, 2);
+        assert_eq!(
+            proxy_cfg.trust_client_ip_header.as_deref(),
+            Some("cf-connecting-ip")
+        );
+
+        for bad_hops in ["0", "-1", "abc", "17"] {
+            let bad = HashMap::from([
+                ("APP_ENV", "development"),
+                ("CORS_ORIGIN", "http://localhost:3000"),
+                ("TRUSTED_PROXY_HOPS", bad_hops),
+            ]);
+            assert!(
+                Config::try_from_lookup(map_lookup(bad)).is_err(),
+                "Expected TRUSTED_PROXY_HOPS='{bad_hops}' to reject"
+            );
+        }
+
+        for bad_hdr in ["bad header", "x-forwarded-for", "X-Bad:Hdr"] {
+            let bad = HashMap::from([
+                ("APP_ENV", "development"),
+                ("CORS_ORIGIN", "http://localhost:3000"),
+                ("TRUST_CLIENT_IP_HEADER", bad_hdr),
+            ]);
+            assert!(
+                Config::try_from_lookup(map_lookup(bad)).is_err(),
+                "Expected TRUST_CLIENT_IP_HEADER='{bad_hdr}' to reject"
+            );
+        }
     }
 }
