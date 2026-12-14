@@ -8,8 +8,11 @@ pub mod routes;
 
 use axum::{
     Json, Router,
+    body::Body,
     extract::{DefaultBodyLimit, Extension},
-    http::{HeaderName, HeaderValue, Method, header},
+    http::{HeaderName, HeaderValue, Method, Request, header},
+    middleware::{self, Next},
+    response::Response,
     routing::{get, post},
 };
 use serde_json::{Value, json};
@@ -186,6 +189,25 @@ pub async fn health_check() -> Json<Value> {
     }))
 }
 
+async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-site"),
+    );
+    res
+}
+
 pub fn create_router(app_state: Arc<AppState>) -> Router {
     let origin_header: HeaderValue = app_state
         .config
@@ -215,7 +237,9 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
         .max_age(Duration::from_secs(86400))
         .vary(vec![header::ORIGIN]);
 
-    Router::new()
+    let expose_swagger = !app_state.config.app_env.is_production_like();
+
+    let router = Router::new()
         .route("/health", get(health_check))
         // Authentication
         .route("/v1/auth/google", post(routes::auth::google_auth))
@@ -310,9 +334,20 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
         .route(
             "/v1/rewards/{id}/redeem",
             post(routes::rewards::redeem_reward).layer(DefaultBodyLimit::max(1024)),
+        );
+
+    let router = if expose_swagger {
+        router.merge(
+            SwaggerUi::new("/v1/swagger-ui").url("/v1/api-docs/openapi.json", ApiDoc::openapi()),
         )
-        .merge(SwaggerUi::new("/v1/swagger-ui").url("/v1/api-docs/openapi.json", ApiDoc::openapi()))
+    } else {
+        router
+    };
+
+    router
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(Extension(app_state))
+        .layer(middleware::from_fn(security_headers_middleware))
         .layer(TraceLayer::new_for_http())
         .layer(cors)
 }
