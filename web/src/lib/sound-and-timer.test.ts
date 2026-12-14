@@ -135,14 +135,21 @@ describe("countdown storage validation and user keying", () => {
   });
 
   it("formats remaining ms as live MM:SS / H:MM:SS second-by-second clock", () => {
+    assert.equal(formatCountdownClock(0), "00:00");
+    assert.equal(formatCountdownClock(59_000), "00:59");
+    assert.equal(formatCountdownClock(60_000), "01:00");
+    assert.equal(formatCountdownClock(3_599_000), "59:59");
+    assert.equal(formatCountdownClock(5_999_000), "1:39:59");
+    assert.equal(formatCountdownClock(-1), "00:00");
+    assert.equal(formatCountdownClock(-2500), "00:00");
+    assert.equal(formatCountdownClock(Number.NaN), "00:00");
+    assert.equal(formatCountdownClock(Number.POSITIVE_INFINITY), "00:00");
+    assert.equal(formatCountdownClock(Number.NEGATIVE_INFINITY), "00:00");
     assert.equal(formatCountdownClock(900_000), "15:00");
     assert.equal(formatCountdownClock(895_000), "14:55");
     assert.equal(formatCountdownClock(595_000), "09:55");
     assert.equal(formatCountdownClock(59_100), "01:00");
-    assert.equal(formatCountdownClock(59_000), "00:59");
     assert.equal(formatCountdownClock(5_000), "00:05");
-    assert.equal(formatCountdownClock(0), "00:00");
-    assert.equal(formatCountdownClock(-2500), "00:00");
     assert.equal(formatCountdownClock(3_665_000), "1:01:05");
   });
 });

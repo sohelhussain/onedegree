@@ -794,8 +794,33 @@ export default function TodayPage() {
   const todoCoinCap = todosData?.daily_coin_cap ?? 3;
   const atGoalLimit = !isUnlimited && goals.length >= FREE_MAX_GOALS;
 
+  const countdownRemainingMs = countdown ? countdown.endTimeMs - nowMs : 0;
+  const countdownMinuteStep = countdown
+    ? countdownRemainingMs <= 0
+      ? 0
+      : Math.max(1, Math.ceil(countdownRemainingMs / 60_000))
+    : null;
+  const countdownActionName = countdown
+    ? goals
+        .flatMap((g) => g.actions)
+        .find((a) => a.id === countdown.actionId)?.title ?? "habit"
+    : null;
+  const countdownLiveAnnouncement =
+    countdown && countdownMinuteStep !== null && countdownActionName
+      ? countdownMinuteStep === 0
+        ? `Time is up for ${countdownActionName}`
+        : `${countdownMinuteStep} ${countdownMinuteStep === 1 ? "minute" : "minutes"} remaining for ${countdownActionName}`
+      : "";
+
   return (
     <div className="space-y-6">
+      <div
+        aria-live="polite"
+        data-testid="countdown-live-announcement"
+        className="sr-only"
+      >
+        {countdownLiveAnnouncement}
+      </div>
       {soundBlockedAlarm && (
         <div
           role="alert"
@@ -1157,7 +1182,7 @@ export default function TodayPage() {
                               isTimeUp
                                 ? `Time is up for ${action.title}`
                                 : isTimerForThis
-                                  ? `${clockLabel} left for ${action.title}, cancel countdown`
+                                  ? `${Math.max(1, Math.ceil(remainingMs / 60_000))} min left for ${action.title}, cancel countdown`
                                   : `Start countdown for ${action.title}`
                             }
                             title={
@@ -1167,9 +1192,9 @@ export default function TodayPage() {
                                   ? "Cancel countdown"
                                   : "Start countdown"
                             }
-                            className={`min-h-[44px] inline-flex items-center justify-center rounded-xl border text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                            className={`min-h-[44px] inline-flex items-center justify-center rounded-xl border text-xs font-semibold transition motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
                               isTimeUp
-                                ? "px-2.5 gap-1 bg-red-500/20 border-red-400 text-red-200 animate-pulse"
+                                ? `px-2.5 gap-1 bg-red-500/20 border-red-400 text-red-200 ${shouldReduceMotion ? "" : "animate-pulse motion-reduce:animate-none"}`
                                 : isTimerForThis
                                   ? "px-2.5 gap-1 bg-amber-500/15 border-amber-400 text-amber-200"
                                   : "min-w-[44px] bg-[var(--bg-canvas)]/70 border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"

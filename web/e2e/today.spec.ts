@@ -525,8 +525,13 @@ test.describe("Today screen v2 e2e", () => {
       page.locator('[data-sonner-toast]').getByRole("button", { name: "Enable sound" })
     ).toBeVisible();
 
-    // Verify reduced motion path completes tear instantly and deletes action cleanly
+    // Verify reduced motion path disables pulse animation, completes tear instantly and deletes action cleanly
     await page.emulateMedia({ reducedMotion: "reduce" });
+    const expiredAnim = await page
+      .locator('[data-testid^="countdown-btn-"]')
+      .first()
+      .evaluate((el) => getComputedStyle(el).animationName);
+    expect(expiredAnim).toBe("none");
     const stub = page.getByRole("button", { name: /^Pre-flight check:/ });
     await stub.press("Space");
     await expect(
@@ -605,11 +610,13 @@ test.describe("Today countdown persistence and confirmation regressions", () => 
     const alphaTimerBtn = rowAlpha.locator('[data-testid^="countdown-btn-"]');
     const betaActionId = (await betaTimerBtn.getAttribute("data-testid"))!.replace("countdown-btn-", "");
 
-    // 1. Rapid double tap on Start triggers one countdown in Beta only
+    // 1. Rapid double tap on Start triggers one countdown in Beta only; aria-live announces minute step
     await betaTimerBtn.dblclick();
     await expect(betaTimerBtn).toContainText("10:00");
     await expect(alphaTimerBtn).not.toContainText(/\d:\d{2}/);
     await expect(alphaTimerBtn).toHaveAttribute("aria-label", "Start countdown for Habit Alpha");
+    const liveRegion = page.getByTestId("countdown-live-announcement");
+    await expect(liveRegion).toHaveText("10 minutes remaining for Habit Beta");
 
     const storedInitial = await page.evaluate(() => {
       for (let i = 0; i < localStorage.length; i++) {
@@ -623,11 +630,19 @@ test.describe("Today countdown persistence and confirmation regressions", () => 
     expect(storedInitial?.actionId).toBe(betaActionId);
     const originalEndMs: number = storedInitial.endTimeMs;
 
-    // 2. Ticks live second-by-second (5s -> 09:55), then 3m total (07:00/06:xx) and survives tabs, chips, visibility, and reload
-    await page.clock.runFor(5_000);
-    await expect(betaTimerBtn).toContainText(/^09:5\d$/);
-    await page.clock.runFor(2 * 60_000 + 55_000);
+    // 2. Ticks live each second (09:59 -> 09:58 -> 09:57) while aria-live stays quiet until minute boundary (09:00)
+    await page.clock.runFor(1_000);
+    await expect(betaTimerBtn).toContainText(/^09:5[89]$/);
+    await expect(liveRegion).toHaveText("10 minutes remaining for Habit Beta");
+    await page.clock.runFor(1_000);
+    await expect(betaTimerBtn).toContainText(/^09:5[678]$/);
+    await expect(liveRegion).toHaveText("10 minutes remaining for Habit Beta");
+    await page.clock.runFor(58_000);
+    await expect(betaTimerBtn).toContainText(/^(?:09:00|08:5\d)$/);
+    await expect(liveRegion).toHaveText("9 minutes remaining for Habit Beta");
+    await page.clock.runFor(2 * 60_000);
     await expect(betaTimerBtn).toContainText(/^(?:07:00|06:\d{2})$/);
+    await expect(liveRegion).toHaveText("7 minutes remaining for Habit Beta");
 
     await page.getByTestId("todos-tab-tomorrow").click();
     await page.getByTestId("todos-tab-today").click();
