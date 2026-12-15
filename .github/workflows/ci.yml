@@ -1,0 +1,556 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+  schedule:
+    # Nightly WebKit run (02:15 UTC)
+    - cron: "15 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
+  CI_ADMIN_EMAILS: ci-admin@example.test
+  CI_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/onedegree
+  CI_API_URL: http://localhost:8080/v1
+  CI_WEB_ORIGIN: http://localhost:3000
+
+jobs:
+  api:
+    name: api
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      APP_ENV: test
+      DATABASE_URL: ${{ env.CI_DATABASE_URL }}
+      CORS_ORIGIN: ${{ env.CI_WEB_ORIGIN }}
+      WEB_BASE_URL: ${{ env.CI_WEB_ORIGIN }}
+      MAILER: console
+      GOOGLE_CLIENT_ID: ${{ env.CI_GOOGLE_CLIENT_ID }}
+      ADMIN_EMAILS: ${{ env.CI_ADMIN_EMAILS }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check Rust toolchain version
+        run: |
+          rustc --version
+          RUST_VER=$(rustc --version | awk '{print $2}')
+          REQ_VER="1.85.0"
+          if [ "$(printf '%s\n' "$REQ_VER" "$RUST_VER" | sort -V | head -n1)" != "$REQ_VER" ]; then
+            echo "Error: Rust $RUST_VER is older than required $REQ_VER for Rust edition 2024." >&2
+            exit 1
+          fi
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            api/target
+          key: ${{ runner.os }}-cargo-api-${{ hashFiles('api/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-api-
+
+      - name: Cache sqlx-cli binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-sqlx
+          key: ${{ runner.os }}-sqlx-cli-0.8-rustls
+
+      - name: Install sqlx-cli if missing
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/cargo-sqlx" ]; then
+            cargo install sqlx-cli --no-default-features --features rustls,postgres --locked
+          fi
+
+      - name: Start PostgreSQL via Docker Compose and wait until healthy
+        run: |
+          docker compose up -d --wait postgres
+          docker compose ps
+
+      - name: Generate runtime JWT_SECRET
+        run: |
+          secret=$(openssl rand -hex 32)
+          echo "::add-mask::$secret"
+          echo "JWT_SECRET=$secret" >> "$GITHUB_ENV"
+
+      - name: Check formatting (cargo fmt)
+        working-directory: api
+        run: cargo fmt --check
+
+      - name: Run clippy offline
+        working-directory: api
+        env:
+          SQLX_OFFLINE: "true"
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Check SQLx offline metadata
+        working-directory: api
+        run: SQLX_OFFLINE=true cargo sqlx prepare --check -- --tests
+
+      - name: Run Rust test suite
+        working-directory: api
+        run: cargo test -- --test-threads=1
+
+  web:
+    name: web
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NEXT_PUBLIC_API_URL: ${{ env.CI_API_URL }}
+      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ env.CI_GOOGLE_CLIENT_ID }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js with pnpm cache
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: "web/pnpm-lock.yaml"
+
+      - name: Enable Corepack and activate pinned pnpm
+        run: |
+          PNPM_VER=$(node -p "require('./web/package.json').packageManager.split('@')[1]")
+          corepack enable pnpm
+          corepack prepare "pnpm@${PNPM_VER}" --activate
+          pnpm --version
+
+      - name: Install web dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Run ESLint
+        working-directory: web
+        run: pnpm lint
+
+      - name: Build Next.js production bundle
+        working-directory: web
+        run: pnpm build
+
+      - name: Run web unit tests
+        working-directory: web
+        run: |
+          node --test \
+            src/components/today/day-complete-model.test.ts \
+            src/lib/sound-and-timer.test.ts \
+            src/lib/dev-origins.test.ts
+
+  e2e:
+    name: e2e
+    if: github.event_name != 'schedule'
+    needs: [api, web]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      APP_ENV: test
+      DATABASE_URL: ${{ env.CI_DATABASE_URL }}
+      CORS_ORIGIN: ${{ env.CI_WEB_ORIGIN }}
+      WEB_BASE_URL: ${{ env.CI_WEB_ORIGIN }}
+      MAILER: file
+      MAIL_OUTBOX_PATH: /tmp/onedegree-mail-outbox.jsonl
+      GOOGLE_CLIENT_ID: ${{ env.CI_GOOGLE_CLIENT_ID }}
+      ADMIN_EMAILS: ${{ env.CI_ADMIN_EMAILS }}
+      NEXT_PUBLIC_API_URL: ${{ env.CI_API_URL }}
+      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ env.CI_GOOGLE_CLIENT_ID }}
+      PW_EXPECT_PROD_CSP: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check Rust toolchain version
+        run: |
+          rustc --version
+          RUST_VER=$(rustc --version | awk '{print $2}')
+          REQ_VER="1.85.0"
+          if [ "$(printf '%s\n' "$REQ_VER" "$RUST_VER" | sort -V | head -n1)" != "$REQ_VER" ]; then
+            echo "Error: Rust $RUST_VER is older than required $REQ_VER for Rust edition 2024." >&2
+            exit 1
+          fi
+
+      - name: Restore Cargo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            api/target
+          key: ${{ runner.os }}-cargo-api-${{ hashFiles('api/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-api-
+
+      - name: Setup Node.js with pnpm cache
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: "web/pnpm-lock.yaml"
+
+      - name: Enable Corepack and activate pinned pnpm
+        run: |
+          PNPM_VER=$(node -p "require('./web/package.json').packageManager.split('@')[1]")
+          corepack enable pnpm
+          corepack prepare "pnpm@${PNPM_VER}" --activate
+
+      - name: Start PostgreSQL via Docker Compose
+        run: |
+          docker compose up -d --wait postgres
+          docker compose ps
+
+      - name: Generate runtime JWT_SECRET
+        run: |
+          secret=$(openssl rand -hex 32)
+          echo "::add-mask::$secret"
+          echo "JWT_SECRET=$secret" >> "$GITHUB_ENV"
+
+      - name: Build API offline
+        working-directory: api
+        env:
+          SQLX_OFFLINE: "true"
+        run: cargo build
+
+      - name: Install web dependencies and build production app
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm build
+
+      - name: Install Playwright Chromium browser and OS dependencies
+        working-directory: web
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run Playwright E2E tests (Chromium)
+        run: |
+          rm -f "$MAIL_OUTBOX_PATH"
+          ./api/target/debug/api > /tmp/ci-api.log 2>&1 &
+          API_PID=$!
+          pnpm --dir web start > /tmp/ci-web.log 2>&1 &
+          WEB_PID=$!
+          cleanup() {
+            kill "$API_PID" "$WEB_PID" 2>/dev/null || true
+            wait "$API_PID" "$WEB_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8080/health >/dev/null; then
+              break
+            fi
+            if ! kill -0 "$API_PID" 2>/dev/null; then
+              cat /tmp/ci-api.log >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8080/health
+
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3000/login >/dev/null; then
+              break
+            fi
+            if ! kill -0 "$WEB_PID" 2>/dev/null; then
+              cat /tmp/ci-web.log >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          curl -sf -o /dev/null http://127.0.0.1:3000/login
+
+          pnpm --dir web exec playwright test --project=chromium
+
+      - name: Print server logs on failure
+        if: failure()
+        run: |
+          echo "=== API LOG ==="
+          tail -n 120 /tmp/ci-api.log || true
+          echo "=== WEB LOG ==="
+          tail -n 120 /tmp/ci-web.log || true
+
+      - name: Upload Chromium Playwright report and traces on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-chromium-report
+          path: |
+            web/playwright-report
+            web/test-results
+          retention-days: 7
+
+  webkit:
+    name: webkit
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      APP_ENV: test
+      DATABASE_URL: ${{ env.CI_DATABASE_URL }}
+      CORS_ORIGIN: ${{ env.CI_WEB_ORIGIN }}
+      WEB_BASE_URL: ${{ env.CI_WEB_ORIGIN }}
+      MAILER: file
+      MAIL_OUTBOX_PATH: /tmp/onedegree-mail-outbox.jsonl
+      GOOGLE_CLIENT_ID: ${{ env.CI_GOOGLE_CLIENT_ID }}
+      ADMIN_EMAILS: ${{ env.CI_ADMIN_EMAILS }}
+      NEXT_PUBLIC_API_URL: ${{ env.CI_API_URL }}
+      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ env.CI_GOOGLE_CLIENT_ID }}
+      PW_EXPECT_PROD_CSP: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check Rust toolchain version
+        run: |
+          rustc --version
+          RUST_VER=$(rustc --version | awk '{print $2}')
+          REQ_VER="1.85.0"
+          if [ "$(printf '%s\n' "$REQ_VER" "$RUST_VER" | sort -V | head -n1)" != "$REQ_VER" ]; then
+            echo "Error: Rust $RUST_VER is older than required $REQ_VER for Rust edition 2024." >&2
+            exit 1
+          fi
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            api/target
+          key: ${{ runner.os }}-cargo-api-${{ hashFiles('api/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-api-
+
+      - name: Setup Node.js with pnpm cache
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: "web/pnpm-lock.yaml"
+
+      - name: Enable Corepack and activate pinned pnpm
+        run: |
+          PNPM_VER=$(node -p "require('./web/package.json').packageManager.split('@')[1]")
+          corepack enable pnpm
+          corepack prepare "pnpm@${PNPM_VER}" --activate
+
+      - name: Start PostgreSQL via Docker Compose
+        run: |
+          docker compose up -d --wait postgres
+          docker compose ps
+
+      - name: Generate runtime JWT_SECRET
+        run: |
+          secret=$(openssl rand -hex 32)
+          echo "::add-mask::$secret"
+          echo "JWT_SECRET=$secret" >> "$GITHUB_ENV"
+
+      - name: Build API offline
+        working-directory: api
+        env:
+          SQLX_OFFLINE: "true"
+        run: cargo build
+
+      - name: Install web dependencies and build production app
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm build
+
+      - name: Install Playwright WebKit browser and OS dependencies
+        working-directory: web
+        run: pnpm exec playwright install --with-deps webkit
+
+      - name: Run Playwright E2E tests (WebKit)
+        run: |
+          rm -f "$MAIL_OUTBOX_PATH"
+          ./api/target/debug/api > /tmp/ci-api.log 2>&1 &
+          API_PID=$!
+          pnpm --dir web start > /tmp/ci-web.log 2>&1 &
+          WEB_PID=$!
+          cleanup() {
+            kill "$API_PID" "$WEB_PID" 2>/dev/null || true
+            wait "$API_PID" "$WEB_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8080/health >/dev/null; then
+              break
+            fi
+            if ! kill -0 "$API_PID" 2>/dev/null; then
+              cat /tmp/ci-api.log >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8080/health
+
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3000/login >/dev/null; then
+              break
+            fi
+            if ! kill -0 "$WEB_PID" 2>/dev/null; then
+              cat /tmp/ci-web.log >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          curl -sf -o /dev/null http://127.0.0.1:3000/login
+
+          pnpm --dir web exec playwright test --project=webkit
+
+      - name: Print server logs on failure
+        if: failure()
+        run: |
+          echo "=== API LOG ==="
+          tail -n 120 /tmp/ci-api.log || true
+          echo "=== WEB LOG ==="
+          tail -n 120 /tmp/ci-web.log || true
+
+      - name: Upload WebKit Playwright report and traces on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-webkit-report
+          path: |
+            web/playwright-report
+            web/test-results
+          retention-days: 7
+
+  audit:
+    name: audit
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check Rust toolchain version
+        run: |
+          rustc --version
+          RUST_VER=$(rustc --version | awk '{print $2}')
+          REQ_VER="1.85.0"
+          if [ "$(printf '%s\n' "$REQ_VER" "$RUST_VER" | sort -V | head -n1)" != "$REQ_VER" ]; then
+            echo "Error: Rust $RUST_VER is older than required $REQ_VER for Rust edition 2024." >&2
+            exit 1
+          fi
+
+      - name: Cache cargo-audit binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: ${{ runner.os }}-cargo-audit-latest
+
+      - name: Install cargo-audit if missing
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/cargo-audit" ]; then
+            cargo install cargo-audit --locked
+          fi
+
+      - name: Setup Node.js and Corepack pnpm
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Enable Corepack and activate pinned pnpm
+        run: |
+          PNPM_VER=$(node -p "require('./web/package.json').packageManager.split('@')[1]")
+          corepack enable pnpm
+          corepack prepare "pnpm@${PNPM_VER}" --activate
+
+      - name: Run cargo audit (fail on high/critical vulnerabilities)
+        working-directory: api
+        run: |
+          cargo audit || true
+          cargo audit --json > /tmp/cargo-audit.json || true
+          node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync("/tmp/cargo-audit.json", "utf8"));
+            const vulns = (data.vulnerabilities && data.vulnerabilities.list) || [];
+            const warnings = data.warnings || {};
+            function cvss3BaseScore(vec) {
+              if (!vec) return null;
+              const s = String(vec).trim();
+              if (/^\d+(\.\d+)?$/.test(s)) return parseFloat(s);
+              if (!s.startsWith("CVSS:3.")) return null;
+              const m = Object.fromEntries(s.split("/").slice(1).map((p) => p.split(":")));
+              const av = { N: 0.85, A: 0.62, L: 0.55, P: 0.2 }[m.AV];
+              const ac = { L: 0.77, H: 0.44 }[m.AC];
+              const ui = { N: 0.85, R: 0.62 }[m.UI];
+              const changed = m.S === "C";
+              const pr = changed
+                ? { N: 0.85, L: 0.68, H: 0.5 }[m.PR]
+                : { N: 0.85, L: 0.62, H: 0.27 }[m.PR];
+              const cia = { H: 0.56, L: 0.22, N: 0 };
+              const c = cia[m.C], i = cia[m.I], a = cia[m.A];
+              if ([av, ac, ui, pr, c, i, a].some((v) => v === undefined)) return null;
+              const iss = 1 - (1 - c) * (1 - i) * (1 - a);
+              if (iss <= 0) return 0;
+              const impact = changed
+                ? 7.52 * (iss - 0.029) - 3.25 * Math.pow(iss - 0.02, 15)
+                : 6.42 * iss;
+              if (impact <= 0) return 0;
+              const exploit = 8.22 * av * ac * pr * ui;
+              const raw = changed
+                ? Math.min(1.08 * (impact + exploit), 10)
+                : Math.min(impact + exploit, 10);
+              return Math.ceil(raw * 10) / 10;
+            }
+            for (const [kind, list] of Object.entries(warnings)) {
+              for (const w of list || []) {
+                const pkg = (w.package && w.package.name) || "unknown";
+                const adv = w.advisory || {};
+                console.log("[cargo-audit warning]", kind, adv.id || "", pkg, "-", adv.title || "");
+              }
+            }
+            let blocking = 0;
+            for (const v of vulns) {
+              const adv = v.advisory || {};
+              const pkg = (adv.package && adv.package.name) || (v.package && v.package.name) || "unknown";
+              const score = cvss3BaseScore(adv.cvss);
+              console.log("[cargo-audit vuln]", adv.id, pkg, "cvss=", adv.cvss || "none", "score=", score, "-", adv.title);
+              if (!adv.informational && (score === null || score >= 7.0)) {
+                blocking += 1;
+              }
+            }
+            if (blocking > 0) {
+              console.error(`Failing audit: ${blocking} high/critical Rust vulnerability(ies) found.`);
+              process.exit(1);
+            }
+          '
+
+      - name: Run pnpm audit --prod (fail on high/critical, print moderate)
+        working-directory: web
+        run: |
+          pnpm audit --prod --json > /tmp/pnpm-audit-prod.json || true
+          node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync("/tmp/pnpm-audit-prod.json", "utf8"));
+            const advisories = Object.values(data.advisories || {});
+            for (const adv of advisories) {
+              console.log("[pnpm-audit --prod]", adv.github_advisory_id, adv.severity, adv.module_name, "-", adv.title);
+            }
+            const counts = (data.metadata && data.metadata.vulnerabilities) || {};
+            const highCrit = (counts.high || 0) + (counts.critical || 0);
+            console.log("Production vulnerabilities:", JSON.stringify(counts));
+            if (highCrit > 0) {
+              console.error(`Failing audit: ${highCrit} high/critical production npm vulnerability(ies) found.`);
+              process.exit(1);
+            }
+          '
