@@ -17,13 +17,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CI_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
-  CI_ADMIN_EMAILS: ci-admin@example.test
-  CI_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/onedegree
-  CI_API_URL: http://localhost:8080/v1
-  CI_WEB_ORIGIN: http://localhost:3000
-
 jobs:
   api:
     name: api
@@ -32,12 +25,12 @@ jobs:
     timeout-minutes: 25
     env:
       APP_ENV: test
-      DATABASE_URL: ${{ env.CI_DATABASE_URL }}
-      CORS_ORIGIN: ${{ env.CI_WEB_ORIGIN }}
-      WEB_BASE_URL: ${{ env.CI_WEB_ORIGIN }}
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/onedegree
+      CORS_ORIGIN: http://localhost:3000
+      WEB_BASE_URL: http://localhost:3000
       MAILER: console
-      GOOGLE_CLIENT_ID: ${{ env.CI_GOOGLE_CLIENT_ID }}
-      ADMIN_EMAILS: ${{ env.CI_ADMIN_EMAILS }}
+      GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
+      ADMIN_EMAILS: ci-admin@example.test
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -111,8 +104,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      NEXT_PUBLIC_API_URL: ${{ env.CI_API_URL }}
-      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ env.CI_GOOGLE_CLIENT_ID }}
+      NEXT_PUBLIC_API_URL: http://localhost:8080/v1
+      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -159,15 +152,15 @@ jobs:
     timeout-minutes: 25
     env:
       APP_ENV: test
-      DATABASE_URL: ${{ env.CI_DATABASE_URL }}
-      CORS_ORIGIN: ${{ env.CI_WEB_ORIGIN }}
-      WEB_BASE_URL: ${{ env.CI_WEB_ORIGIN }}
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/onedegree
+      CORS_ORIGIN: http://localhost:3000
+      WEB_BASE_URL: http://localhost:3000
       MAILER: file
       MAIL_OUTBOX_PATH: /tmp/onedegree-mail-outbox.jsonl
-      GOOGLE_CLIENT_ID: ${{ env.CI_GOOGLE_CLIENT_ID }}
-      ADMIN_EMAILS: ${{ env.CI_ADMIN_EMAILS }}
-      NEXT_PUBLIC_API_URL: ${{ env.CI_API_URL }}
-      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ env.CI_GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
+      ADMIN_EMAILS: ci-admin@example.test
+      NEXT_PUBLIC_API_URL: http://localhost:8080/v1
+      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
       PW_EXPECT_PROD_CSP: "1"
     steps:
       - name: Checkout repository
@@ -299,15 +292,15 @@ jobs:
     timeout-minutes: 25
     env:
       APP_ENV: test
-      DATABASE_URL: ${{ env.CI_DATABASE_URL }}
-      CORS_ORIGIN: ${{ env.CI_WEB_ORIGIN }}
-      WEB_BASE_URL: ${{ env.CI_WEB_ORIGIN }}
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/onedegree
+      CORS_ORIGIN: http://localhost:3000
+      WEB_BASE_URL: http://localhost:3000
       MAILER: file
       MAIL_OUTBOX_PATH: /tmp/onedegree-mail-outbox.jsonl
-      GOOGLE_CLIENT_ID: ${{ env.CI_GOOGLE_CLIENT_ID }}
-      ADMIN_EMAILS: ${{ env.CI_ADMIN_EMAILS }}
-      NEXT_PUBLIC_API_URL: ${{ env.CI_API_URL }}
-      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${{ env.CI_GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
+      ADMIN_EMAILS: ci-admin@example.test
+      NEXT_PUBLIC_API_URL: http://localhost:8080/v1
+      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
       PW_EXPECT_PROD_CSP: "1"
     steps:
       - name: Checkout repository
