@@ -15,9 +15,9 @@ use crate::{
     auth::AuthUser,
     errors::ApiError,
     models::{
-        DailyStatPoint, DailyStatsResponse, GoalDailySeries, GoalStatSummary, GoalsStatsResponse,
-        HeatmapDay, HeatmapStatsResponse, RadarActionStat, RadarStatsResponse, User, UserRole,
-        has_premium,
+        DailyStatPoint, DailyStatsResponse, DaySummaryResponse, GoalDailySeries, GoalStatSummary,
+        GoalsStatsResponse, HeatmapDay, HeatmapStatsResponse, RadarActionStat, RadarStatsResponse,
+        User, UserRole, has_premium, has_premium_fields,
     },
 };
 
@@ -51,6 +51,27 @@ pub struct RadarStatsQuery {
 pub struct HeatmapStatsQuery {
     pub from: Option<NaiveDate>,
     pub to: Option<NaiveDate>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+pub struct DaySummaryQuery {
+    pub date: Option<NaiveDate>,
+}
+
+pub const STAMP_MILESTONES: &[i32] = &[1, 7, 14, 21, 30, 50, 75, 100, 150, 200, 300, 365];
+
+/// Returns `(next_stamp_day, days_to_next_stamp)` for the given cumulative course days.
+pub fn next_stamp_milestone(course_days_total: i32) -> (Option<i32>, Option<i32>) {
+    if let Some(&next) = STAMP_MILESTONES.iter().find(|&&m| m > course_days_total) {
+        (Some(next), Some(next - course_days_total))
+    } else {
+        (None, None)
+    }
+}
+
+fn is_course_day_minutes(planned_minutes: i32, done_minutes: i32) -> bool {
+    planned_minutes > 0 && i64::from(done_minutes) * 2 >= i64::from(planned_minutes)
 }
 
 struct UserStatsContext {
@@ -1066,4 +1087,231 @@ pub async fn get_heatmap_stats(
         earliest_available: window.earliest_available,
         days,
     }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/day-summary",
+    params(DaySummaryQuery),
+    responses(
+        (status = 200, description = "Day completion, streak, course-day count, and milestone stamp progress", body = DaySummaryResponse),
+        (status = 400, description = "Invalid date (future or older than 6 days) or unknown query parameter"),
+        (status = 401, description = "Unauthorized")
+    ),
+    security(("bearer_auth" = [])),
+    tag = "Stats"
+)]
+pub async fn get_day_summary(
+    Extension(state): Extension<Arc<AppState>>,
+    auth_user: AuthUser,
+    Query(query): Query<DaySummaryQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let rows = sqlx::query!(
+        r#"
+        WITH user_ctx AS (
+            SELECT
+                id,
+                role,
+                is_premium,
+                premium_until,
+                COALESCE(NULLIF(timezone, ''), 'UTC') AS tz,
+                (now() AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'UTC'))::date AS local_today,
+                (created_at AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'UTC'))::date AS account_start_date
+            FROM users
+            WHERE id = $1
+        ),
+        params AS (
+            SELECT
+                id,
+                role,
+                is_premium,
+                premium_until,
+                tz,
+                local_today,
+                account_start_date,
+                COALESCE($2::date, local_today) AS target_date,
+                (
+                    COALESCE($2::date, local_today) >= (local_today - 6)
+                    AND COALESCE($2::date, local_today) <= local_today
+                ) AS date_valid
+            FROM user_ctx
+        ),
+        days AS (
+            SELECT gs::date AS stat_date
+            FROM params p
+            CROSS JOIN LATERAL generate_series(
+                LEAST(p.account_start_date, p.target_date),
+                p.target_date,
+                interval '1 day'
+            ) AS gs
+            WHERE p.date_valid
+        ),
+        active_actions AS (
+            SELECT
+                a.id,
+                COALESCE(a.duration_minutes, 20)::integer AS duration_minutes,
+                (a.created_at AT TIME ZONE p.tz)::date AS created_date,
+                CASE
+                    WHEN a.is_archived THEN COALESCE((a.archived_at AT TIME ZONE p.tz)::date, '-infinity'::date)
+                    WHEN g.is_archived THEN COALESCE((g.archived_at AT TIME ZONE p.tz)::date, '-infinity'::date)
+                    ELSE NULL
+                END AS inactive_on_date
+            FROM daily_actions a
+            JOIN goals g ON g.id = a.goal_id AND g.user_id = a.user_id
+            CROSS JOIN params p
+            WHERE a.user_id = p.id
+              AND p.date_valid
+        ),
+        per_day AS (
+            SELECT
+                d.stat_date,
+                COUNT(a.id)::integer AS planned_actions,
+                COUNT(CASE WHEN l.status = 'done' THEN 1 END)::integer AS done_actions,
+                COALESCE(SUM(a.duration_minutes), 0)::integer AS planned_minutes,
+                COALESCE(
+                    SUM(CASE WHEN l.status = 'done' THEN a.duration_minutes ELSE 0 END),
+                    0
+                )::integer AS done_minutes
+            FROM days d
+            CROSS JOIN params p
+            LEFT JOIN active_actions a
+              ON a.created_date <= d.stat_date
+             AND (a.inactive_on_date IS NULL OR a.inactive_on_date > d.stat_date)
+            LEFT JOIN action_logs l
+              ON l.action_id = a.id
+             AND l.user_id = p.id
+             AND l.log_date = d.stat_date
+            GROUP BY d.stat_date
+        ),
+        target_coins AS (
+            SELECT COALESCE(SUM(c.amount), 0)::integer AS coins_earned_net
+            FROM params p
+            LEFT JOIN coin_transactions c
+              ON c.user_id = p.id
+             AND p.date_valid
+             AND c.ref_type IN ('habit_tick', 'habit_reversal', 'todo_completed')
+             AND COALESCE(c.award_date, (c.created_at AT TIME ZONE p.tz)::date) = p.target_date
+        )
+        SELECT
+            p.role AS "role!: UserRole",
+            p.is_premium AS "is_premium!",
+            p.premium_until AS "premium_until?",
+            p.local_today AS "local_today!",
+            p.target_date AS "target_date!",
+            p.date_valid AS "date_valid!",
+            tc.coins_earned_net AS "coins_earned_net!",
+            pd.stat_date AS "stat_date?",
+            COALESCE(pd.planned_actions, 0)::integer AS "planned_actions!",
+            COALESCE(pd.done_actions, 0)::integer AS "done_actions!",
+            COALESCE(pd.planned_minutes, 0)::integer AS "planned_minutes!",
+            COALESCE(pd.done_minutes, 0)::integer AS "done_minutes!"
+        FROM params p
+        CROSS JOIN target_coins tc
+        LEFT JOIN per_day pd ON p.date_valid
+        ORDER BY pd.stat_date ASC NULLS FIRST
+        "#,
+        auth_user.id,
+        query.date
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    let first = rows
+        .first()
+        .ok_or_else(|| ApiError::NotFound("User not found".into()))?;
+
+    if !first.date_valid {
+        if first.target_date > first.local_today {
+            return Err(ApiError::BadRequest("Future dates are not allowed".into()));
+        }
+        return Err(ApiError::BadRequest(
+            "date must be within today and the previous 6 days".into(),
+        ));
+    }
+
+    let local_today = first.local_today;
+    let target_date = first.target_date;
+    let prev_date = target_date - Duration::days(1);
+    let coins_earned_net = first.coins_earned_net;
+    let premium = has_premium_fields(first.role, first.is_premium, first.premium_until);
+    let free_earliest = local_today - Duration::days(FREE_HISTORY_DAYS - 1);
+
+    let mut target_planned_actions = 0_i32;
+    let mut target_done_actions = 0_i32;
+    let mut target_planned_minutes = 0_i32;
+    let mut target_done_minutes = 0_i32;
+    let mut prev_day_planned_minutes = 0_i32;
+    let mut prev_day_done_minutes = 0_i32;
+    let mut course_days_total = 0_i32;
+    let mut streak_rows: Vec<(NaiveDate, i32, i32)> = Vec::with_capacity(rows.len());
+
+    for row in &rows {
+        let Some(stat_date) = row.stat_date else {
+            continue;
+        };
+        if is_course_day_minutes(row.planned_minutes, row.done_minutes) {
+            course_days_total += 1;
+        }
+        if premium || stat_date >= free_earliest {
+            streak_rows.push((stat_date, row.planned_minutes, row.done_minutes));
+        }
+        if stat_date == prev_date {
+            prev_day_planned_minutes = row.planned_minutes;
+            prev_day_done_minutes = row.done_minutes;
+        }
+        if stat_date == target_date {
+            target_planned_actions = row.planned_actions;
+            target_done_actions = row.done_actions;
+            target_planned_minutes = row.planned_minutes;
+            target_done_minutes = row.done_minutes;
+        }
+    }
+
+    let is_complete = target_planned_actions > 0 && target_done_actions == target_planned_actions;
+    let is_course_day = is_course_day_minutes(target_planned_minutes, target_done_minutes);
+    let (streak_current, _) = compute_streaks(&streak_rows, target_date);
+    let (next_stamp_day, days_to_next_stamp) = next_stamp_milestone(course_days_total);
+
+    Ok(Json(DaySummaryResponse {
+        date: target_date,
+        planned_actions: target_planned_actions,
+        done_actions: target_done_actions,
+        planned_minutes: target_planned_minutes,
+        done_minutes: target_done_minutes,
+        is_complete,
+        coins_earned_net,
+        streak_current,
+        course_days_total,
+        is_course_day,
+        next_stamp_day,
+        days_to_next_stamp,
+        previous_day_planned_minutes: prev_day_planned_minutes,
+        previous_day_done_minutes: prev_day_done_minutes,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_next_stamp_milestone_progression() {
+        assert_eq!(next_stamp_milestone(0), (Some(1), Some(1)));
+        assert_eq!(next_stamp_milestone(1), (Some(7), Some(6)));
+        assert_eq!(next_stamp_milestone(6), (Some(7), Some(1)));
+        assert_eq!(next_stamp_milestone(7), (Some(14), Some(7)));
+        assert_eq!(next_stamp_milestone(30), (Some(50), Some(20)));
+        assert_eq!(next_stamp_milestone(364), (Some(365), Some(1)));
+        assert_eq!(next_stamp_milestone(365), (None, None));
+        assert_eq!(next_stamp_milestone(500), (None, None));
+    }
+
+    #[test]
+    fn test_course_day_threshold_math() {
+        assert!(!is_course_day_minutes(0, 0));
+        assert!(!is_course_day_minutes(30, 14));
+        assert!(is_course_day_minutes(30, 15));
+        assert!(is_course_day_minutes(15, 8));
+        assert!(!is_course_day_minutes(15, 7));
+    }
 }

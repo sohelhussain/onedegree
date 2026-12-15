@@ -27,6 +27,7 @@ import {
   createRewardApi,
   createTodoApi,
   deleteTodoApi,
+  getDaySummaryApi,
   getRewardPriceSuggestionApi,
   listGoalsApi,
   listRewardRedemptionsApi,
@@ -44,6 +45,7 @@ import {
 import type {
   ActionItem,
   CreateRewardRequest,
+  DaySummaryResponse,
   GoalWithActions,
   ListTodosResponse,
   PriceSuggestionResponse,
@@ -81,7 +83,14 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { DeleteConfirmDialog, type DeleteTargetKind } from "@/components/today/delete-confirm-dialog";
+import { DayCompleteDialog } from "@/components/today/day-complete-dialog";
+import {
+  hasShownDayComplete,
+  markDayCompleteShown,
+  shouldShowWelcomeBackBanner,
+} from "@/components/today/day-complete-model";
 import { GoalSheet } from "@/components/today/goal-sheet";
+import { WelcomeBackBanner } from "@/components/today/welcome-back-banner";
 import { RedeemDialog } from "@/components/rewards/redeem-dialog";
 import { RewardSheet } from "@/components/rewards/reward-sheet";
 import { RewardsSection } from "@/components/rewards/rewards-section";
@@ -156,6 +165,26 @@ export default function TodayPage() {
   const [newTodoTitle, setNewTodoTitle] = useState("");
   const [newTodoMinutes, setNewTodoMinutes] = useState("");
   const [newTodoLoop, setNewTodoLoop] = useState(false);
+
+  // Day-complete & welcome-back state
+  const [daySummary, setDaySummary] = useState<DaySummaryResponse | null>(null);
+  const [dayCompleteOpen, setDayCompleteOpen] = useState(false);
+  const [welcomeBackDismissed, setWelcomeBackDismissed] = useState(false);
+  const daySummaryRef = useRef<DaySummaryResponse | null>(null);
+  const dayCompleteTimerRef = useRef<number | null>(null);
+  const summaryButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    daySummaryRef.current = daySummary;
+  }, [daySummary]);
+
+  useEffect(() => {
+    return () => {
+      if (dayCompleteTimerRef.current !== null) {
+        window.clearTimeout(dayCompleteTimerRef.current);
+      }
+    };
+  }, []);
 
   // Rewards state
   const [rewards, setRewards] = useState<RewardItem[]>([]);
@@ -341,6 +370,17 @@ export default function TodayPage() {
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, [releaseWakeLock, triggerAlarmOnce, userId]);
 
+  const refreshDaySummary = useCallback(async (): Promise<DaySummaryResponse | null> => {
+    try {
+      const fresh = await getDaySummaryApi();
+      daySummaryRef.current = fresh;
+      setDaySummary(fresh);
+      return fresh;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const refreshRewardsState = useCallback(async () => {
     try {
       const [rewardsRes, suggestionRes] = await Promise.all([
@@ -389,17 +429,19 @@ export default function TodayPage() {
           listTodosApi(),
         ]);
         const resolvedToday = todosTodayRes.date;
-        const [ticksRes, activeTodosRes] = await Promise.all([
+        const [ticksRes, activeTodosRes, daySummaryRes] = await Promise.all([
           listTicksApi(resolvedToday, resolvedToday),
           todoTab === "today"
             ? Promise.resolve(todosTodayRes)
             : listTodosApi(addDaysIso(resolvedToday, 1)),
+          getDaySummaryApi().catch(() => null),
         ]);
         if (!active) return;
         setTodayDate(resolvedToday);
         setGoals(goalsRes);
         setTicks(ticksRes);
         setTodosData(activeTodosRes);
+        if (daySummaryRes) setDaySummary(daySummaryRes);
         updateCoinBalance(activeTodosRes.coin_balance);
       } catch (err) {
         if (!active) return;
@@ -523,6 +565,38 @@ export default function TodayPage() {
       window.setTimeout(() => {
         setTicks((prev) => [...prev.filter((t) => t.action_id !== action.id), res]);
       }, delay);
+
+      void refreshDaySummary().then((freshSummary) => {
+        if (!freshSummary?.is_complete) return;
+        if (hasShownDayComplete(userId, freshSummary.date)) return;
+        markDayCompleteShown(userId, freshSummary.date);
+        const openDialogWithVibrate = () => {
+          if (!daySummaryRef.current?.is_complete) return;
+          setDayCompleteOpen(true);
+          if (
+            !shouldReduceMotion &&
+            typeof navigator !== "undefined" &&
+            typeof navigator.vibrate === "function"
+          ) {
+            try {
+              navigator.vibrate(15);
+            } catch {
+              // Ignore vibration failures
+            }
+          }
+        };
+        if (shouldReduceMotion) {
+          openDialogWithVibrate();
+          return;
+        }
+        if (dayCompleteTimerRef.current !== null) {
+          window.clearTimeout(dayCompleteTimerRef.current);
+        }
+        dayCompleteTimerRef.current = window.setTimeout(() => {
+          dayCompleteTimerRef.current = null;
+          openDialogWithVibrate();
+        }, 500);
+      });
       return true;
     } catch (err) {
       toast.error(
@@ -540,6 +614,14 @@ export default function TodayPage() {
       setTicks((prev) => prev.filter((t) => t.action_id !== action.id));
       updateCoinBalance(res.coin_balance);
       toast.success(`Undid "${action.title}"`);
+      if (dayCompleteTimerRef.current !== null) {
+        window.clearTimeout(dayCompleteTimerRef.current);
+        dayCompleteTimerRef.current = null;
+      }
+      const freshSummary = await refreshDaySummary();
+      if (!freshSummary?.is_complete) {
+        setDayCompleteOpen(false);
+      }
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not undo tick");
     }
@@ -614,6 +696,7 @@ export default function TodayPage() {
             : prev
         );
       }, delay);
+      void refreshDaySummary();
       return true;
     } catch (err) {
       toast.error(
@@ -678,6 +761,7 @@ export default function TodayPage() {
       setAddingActionGoalId(null);
       setNewActionTitle("");
       setNewActionMinutes(20);
+      void refreshDaySummary();
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Could not add action");
     }
@@ -717,6 +801,7 @@ export default function TodayPage() {
         setGoals((prev) => prev.filter((g) => g.id !== deleteTarget.id));
         if (selectedGoalId === deleteTarget.id) setSelectedGoalId("all");
         void refreshRewardsState();
+        void refreshDaySummary();
       } else if (deleteTarget.kind === "action") {
         await archiveActionApi(deleteTarget.id);
         if ((countdownRef.current ?? countdown)?.actionId === deleteTarget.id) {
@@ -729,6 +814,7 @@ export default function TodayPage() {
           }))
         );
         void refreshRewardsState();
+        void refreshDaySummary();
       } else if (deleteTarget.kind === "reward") {
         await archiveRewardApi(deleteTarget.id);
         setRewards((prev) => prev.filter((r) => r.id !== deleteTarget.id));
@@ -859,6 +945,16 @@ export default function TodayPage() {
         </div>
       )}
 
+      {/* Welcome back banner after a zero-score day */}
+      {daySummary &&
+        shouldShowWelcomeBackBanner(
+          daySummary.previous_day_planned_minutes,
+          daySummary.previous_day_done_minutes
+        ) &&
+        !welcomeBackDismissed && (
+          <WelcomeBackBanner onDismiss={() => setWelcomeBackDismissed(true)} />
+        )}
+
       {/* You gave X% Bar */}
       <section className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-3 relative">
         <div className="flex items-center justify-between gap-3">
@@ -872,6 +968,17 @@ export default function TodayPage() {
           </div>
 
           <div className="flex items-center gap-2 relative">
+            {daySummary?.is_complete && (
+              <button
+                ref={summaryButtonRef}
+                type="button"
+                onClick={() => setDayCompleteOpen(true)}
+                data-testid="todays-summary-button"
+                className="min-h-[44px] px-3.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              >
+                Today&apos;s summary
+              </button>
+            )}
             {coinBurst && (
               <motion.span
                 key={coinBurst.key}
@@ -1658,6 +1765,15 @@ export default function TodayPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* Day Complete Celebration & Share Card Dialog */}
+      <DayCompleteDialog
+        open={dayCompleteOpen}
+        onOpenChange={setDayCompleteOpen}
+        summary={daySummary}
+        goalNames={goals.filter((g) => !g.is_archived).map((g) => g.title)}
+        returnFocusToRef={summaryButtonRef}
+      />
     </div>
   );
 }

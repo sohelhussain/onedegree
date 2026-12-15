@@ -277,6 +277,10 @@ onedegree/
    - `POST /v1/rewards/{id}/redeem` requires a UUID `Idempotency-Key` header, forbids any request body, locks `users FOR UPDATE`, reads server price in-transaction, refuses insufficient balance with `409 INSUFFICIENT_COINS`, writes `reward_redemptions` (`cost_at_time`) + `'reward_redeem'` ledger debit, and returns `replayed: true` on key reuse without double charging. Create and redeem are rate-limited to `60/min` per user.
 9. **Today Countdown Timers**:
    - Only one countdown runs at a time (`endTimeMs = now + duration * 60_000` written once per start), persists in the pressed action row across reloads, chip/tab switches, and visibility changes, confirms before stopping or switching, and clears on habit tear or deletion.
+10. **Day-Complete Celebration, Pilot/Route Art & Share Card (`/v1/day-summary`)**:
+    - `GET /v1/day-summary?date=YYYY-MM-DD` (default user local today; allows today and previous 6 days; single SQL CTE query) returns planned/done counts and minutes, `is_complete`, `coins_earned_net` (`'habit_tick'`, `'habit_reversal'`, `'todo_completed'`), `streak_current`, `course_days_total` ("Day N"), `is_course_day`, and stamp milestone progress (`1, 7, 14, 21, 30, 50, 75, 100, 150, 200, 300, 365`).
+    - When the final planned habit is torn, Today auto-opens the Day-complete dialog once per local day per user (`localStorage` cleared on logout), displays original `<Pilot />` and `<Route />` SVG art, stamps Day N, and renders a client-only `1080x1350` PNG share card on `<canvas>` (excluding email, name, avatar, habit titles, and trigger notes) via Web Share or PNG download with `img-src blob:` CSP support.
+    - If the previous day had planned minutes with `0` done minutes, Today displays a gentle dismissible `"Welcome back. One small step today."` banner with the resting pilot.
 
 ---
 
@@ -300,6 +304,7 @@ onedegree/
 | `GET` | `/v1/stats/goals` | Goal chips 30-day averages, today score & current/longest streak | Yes |
 | `GET` | `/v1/stats/radar` | Per-action 30-day completion rates & weakest action (Premium) | Yes |
 | `GET` | `/v1/stats/heatmap` | All-goals daily intensity levels (`0..4`; clamped to 365d for Free) | Yes |
+| `GET` | `/v1/day-summary` | Daily completion, net coins, streak, Day N course total & next stamp milestone | Yes |
 | `GET` | `/v1/rewards` | List active user rewards with affordability & coin balance | Yes |
 | `POST` | `/v1/rewards` | Create reward (max 5 active for Free; 60/min rate limit) | Yes |
 | `PATCH` | `/v1/rewards/{id}` | Edit reward name, category, or price | Yes |

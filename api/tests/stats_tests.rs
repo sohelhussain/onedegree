@@ -763,3 +763,394 @@ async fn test_stats_performance_5_goals_366_days() {
 
     cleanup_users(&state.pool, &[user.id]).await;
 }
+
+async fn send_json(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    token: &str,
+    payload: Option<Value>,
+) -> (StatusCode, Value) {
+    let body = match payload {
+        Some(v) => Body::from(v.to_string()),
+        None => Body::empty(),
+    };
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(body)
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let parsed = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, parsed)
+}
+
+#[tokio::test]
+async fn test_day_summary_completion_lifecycle_and_same_day_changes() {
+    let (app, state) = setup_test_app().await;
+    let (user, token, today) = create_test_user(&state, UserRole::User, false, "UTC", 10).await;
+    let goal_id = insert_goal(&state.pool, user.id, "Deep Work", "#10b981", 10, None).await;
+    let a1 = insert_action(&state.pool, goal_id, user.id, "Read", 20, 10, None).await;
+    let a2 = insert_action(&state.pool, goal_id, user.id, "Write", 30, 10, None).await;
+
+    // 1 done, 1 missing -> not complete yet, but 20/50 < 50% so not course day either.
+    let (st_tick1, _) = send_json(
+        &app,
+        "PUT",
+        &format!("/v1/actions/{a1}/tick"),
+        &token,
+        Some(serde_json::json!({ "date": today.to_string(), "status": "done" })),
+    )
+    .await;
+    assert_eq!(st_tick1, StatusCode::OK);
+
+    let (st1, b1) = get_json(&app, "/v1/day-summary", &token).await;
+    assert_eq!(st1, StatusCode::OK);
+    assert_eq!(b1["date"], today.to_string());
+    assert_eq!(b1["planned_actions"], 2);
+    assert_eq!(b1["done_actions"], 1);
+    assert_eq!(b1["planned_minutes"], 50);
+    assert_eq!(b1["done_minutes"], 20);
+    assert_eq!(b1["is_complete"], false);
+    assert_eq!(b1["is_course_day"], false);
+    assert_eq!(b1["course_days_total"], 0);
+    assert_eq!(b1["next_stamp_day"], 1);
+    assert_eq!(b1["days_to_next_stamp"], 1);
+
+    // Tick the 2nd action -> day complete + course day 1 -> next stamp jumps to 7 (in 6 days).
+    let (st_tick2, _) = send_json(
+        &app,
+        "PUT",
+        &format!("/v1/actions/{a2}/tick"),
+        &token,
+        Some(serde_json::json!({ "date": today.to_string(), "status": "done" })),
+    )
+    .await;
+    assert_eq!(st_tick2, StatusCode::OK);
+
+    let (st2, b2) = get_json(&app, "/v1/day-summary", &token).await;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(b2["planned_actions"], 2);
+    assert_eq!(b2["done_actions"], 2);
+    assert_eq!(b2["is_complete"], true);
+    assert_eq!(b2["is_course_day"], true);
+    assert_eq!(b2["course_days_total"], 1);
+    assert_eq!(b2["streak_current"], 1);
+    assert_eq!(b2["next_stamp_day"], 7);
+    assert_eq!(b2["days_to_next_stamp"], 6);
+    assert_eq!(b2["coins_earned_net"], 20);
+
+    // A new action created later the same day joins today's plan -> day no longer complete.
+    let a3 = insert_action(&state.pool, goal_id, user.id, "Review", 15, 0, None).await;
+    let (st3, b3) = get_json(&app, "/v1/day-summary", &token).await;
+    assert_eq!(st3, StatusCode::OK);
+    assert_eq!(b3["planned_actions"], 3);
+    assert_eq!(b3["done_actions"], 2);
+    assert_eq!(b3["is_complete"], false);
+
+    // Archiving that action later the same day removes it from today -> complete again.
+    sqlx::query!(
+        "UPDATE daily_actions SET is_archived = TRUE, archived_at = now() WHERE id = $1",
+        a3
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    let (st4, b4) = get_json(&app, "/v1/day-summary", &token).await;
+    assert_eq!(st4, StatusCode::OK);
+    assert_eq!(b4["planned_actions"], 2);
+    assert_eq!(b4["done_actions"], 2);
+    assert_eq!(b4["is_complete"], true);
+
+    cleanup_users(&state.pool, &[user.id]).await;
+}
+
+#[tokio::test]
+async fn test_day_summary_no_planned_actions_and_rest_day_streak() {
+    let (app, state) = setup_test_app().await;
+    let (user, token, today) = create_test_user(&state, UserRole::User, false, "UTC", 10).await;
+
+    // User has no actions at all -> 200 OK, not complete, no error.
+    let (s_empty, b_empty) = get_json(&app, "/v1/day-summary", &token).await;
+    assert_eq!(s_empty, StatusCode::OK);
+    assert_eq!(b_empty["planned_actions"], 0);
+    assert_eq!(b_empty["done_actions"], 0);
+    assert_eq!(b_empty["is_complete"], false);
+    assert_eq!(b_empty["is_course_day"], false);
+    assert_eq!(b_empty["course_days_total"], 0);
+    assert_eq!(b_empty["streak_current"], 0);
+
+    // Create goal/action active 3 days ago, archived yesterday (so yesterday was a 0-planned rest day),
+    // then create a new action today and complete 50% of it -> streak should be 2!
+    let goal_id = insert_goal(&state.pool, user.id, "Fitness", "#3b82f6", 5, None).await;
+    let old_action = insert_action(&state.pool, goal_id, user.id, "Old Run", 20, 4, Some(1)).await;
+    insert_tick(
+        &state.pool,
+        user.id,
+        old_action,
+        today - Duration::days(2),
+        "done",
+    )
+    .await;
+
+    let a_half = insert_action(&state.pool, goal_id, user.id, "Stretch", 20, 0, None).await;
+    let _a_miss = insert_action(&state.pool, goal_id, user.id, "Sprint", 20, 0, None).await;
+    insert_tick(&state.pool, user.id, a_half, today, "done").await;
+
+    let (s_rest, b_rest) = get_json(&app, "/v1/day-summary", &token).await;
+    assert_eq!(s_rest, StatusCode::OK);
+    assert_eq!(b_rest["is_course_day"], true);
+    assert_eq!(b_rest["course_days_total"], 2);
+    assert_eq!(b_rest["streak_current"], 2);
+    assert_eq!(b_rest["previous_day_planned_minutes"], 0);
+
+    // Compare against existing /v1/stats/daily and /v1/stats/goals for same user & date.
+    let (sd, bd) = get_json(
+        &app,
+        &format!("/v1/stats/daily?from={today}&to={today}&goal_id={goal_id}"),
+        &token,
+    )
+    .await;
+    let (sg, bg) = get_json(&app, "/v1/stats/goals?window=30", &token).await;
+    assert_eq!(sd, StatusCode::OK);
+    assert_eq!(sg, StatusCode::OK);
+    assert_eq!(b_rest["planned_minutes"], bd["days"][0]["planned_minutes"]);
+    assert_eq!(b_rest["done_minutes"], bd["days"][0]["done_minutes"]);
+    assert_eq!(b_rest["planned_minutes"], bg["today_planned_minutes"]);
+    assert_eq!(b_rest["done_minutes"], bg["today_done_minutes"]);
+    assert_eq!(b_rest["streak_current"], bg["current_streak"]);
+
+    cleanup_users(&state.pool, &[user.id]).await;
+}
+
+#[tokio::test]
+async fn test_day_summary_coins_net_undo_and_todo_and_isolation() {
+    let (app, state) = setup_test_app().await;
+    let (user_a, token_a, today) = create_test_user(&state, UserRole::User, false, "UTC", 5).await;
+    let (user_b, token_b, _) = create_test_user(&state, UserRole::User, false, "UTC", 5).await;
+
+    let goal_a = insert_goal(&state.pool, user_a.id, "Study", "#10b981", 5, None).await;
+    let act_a = insert_action(&state.pool, goal_a, user_a.id, "Flashcards", 20, 5, None).await;
+
+    let goal_b = insert_goal(&state.pool, user_b.id, "Other", "#ef4444", 5, None).await;
+    let act_b = insert_action(&state.pool, goal_b, user_b.id, "Other Act", 20, 5, None).await;
+    let _ = send_json(
+        &app,
+        "PUT",
+        &format!("/v1/actions/{act_b}/tick"),
+        &token_b,
+        Some(serde_json::json!({ "date": today.to_string(), "status": "done" })),
+    )
+    .await;
+
+    // User A ticks (+10), undoes (-10), re-ticks (+10), and completes a todo (+5).
+    let (s_t1, _) = send_json(
+        &app,
+        "PUT",
+        &format!("/v1/actions/{act_a}/tick"),
+        &token_a,
+        Some(serde_json::json!({ "date": today.to_string(), "status": "done" })),
+    )
+    .await;
+    assert_eq!(s_t1, StatusCode::OK);
+
+    let (s_undo, _) = send_json(
+        &app,
+        "DELETE",
+        &format!("/v1/actions/{act_a}/tick?date={today}"),
+        &token_a,
+        None,
+    )
+    .await;
+    assert_eq!(s_undo, StatusCode::OK);
+
+    let (s_mid, b_mid) = get_json(&app, "/v1/day-summary", &token_a).await;
+    assert_eq!(s_mid, StatusCode::OK);
+    assert_eq!(b_mid["coins_earned_net"], 0);
+    assert_eq!(b_mid["is_complete"], false);
+
+    let (s_t2, _) = send_json(
+        &app,
+        "PUT",
+        &format!("/v1/actions/{act_a}/tick"),
+        &token_a,
+        Some(serde_json::json!({ "date": today.to_string(), "status": "done" })),
+    )
+    .await;
+    assert_eq!(s_t2, StatusCode::OK);
+
+    let (s_todo, b_todo) = send_json(
+        &app,
+        "POST",
+        "/v1/todos",
+        &token_a,
+        Some(serde_json::json!({
+            "title": "Buy notebook",
+            "target_date": today.to_string(),
+            "duration_minutes": 10
+        })),
+    )
+    .await;
+    assert_eq!(s_todo, StatusCode::CREATED);
+    let todo_id = b_todo["id"].as_str().unwrap();
+
+    let (s_comp, _) = send_json(
+        &app,
+        "POST",
+        &format!("/v1/todos/{todo_id}/complete"),
+        &token_a,
+        None,
+    )
+    .await;
+    assert_eq!(s_comp, StatusCode::OK);
+
+    // Insert a reward redemption debit on today: must NOT subtract from coins_earned_net.
+    sqlx::query!(
+        r#"
+        INSERT INTO coin_transactions (user_id, amount, ref_type, ref_id, award_date, description)
+        VALUES ($1, -50, 'reward_redeem', $2, $3, 'Test reward')
+        "#,
+        user_a.id,
+        Uuid::new_v4(),
+        today
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let (s_end, b_end) = get_json(&app, "/v1/day-summary", &token_a).await;
+    assert_eq!(s_end, StatusCode::OK);
+    assert_eq!(b_end["coins_earned_net"], 15);
+    assert_eq!(b_end["planned_actions"], 1);
+    assert_eq!(b_end["done_actions"], 1);
+    assert_eq!(b_end["is_complete"], true);
+
+    cleanup_users(&state.pool, &[user_a.id, user_b.id]).await;
+}
+
+#[tokio::test]
+async fn test_day_summary_timezone_and_date_validation() {
+    let (app, state) = setup_test_app().await;
+    let (user_nz, token_nz, today_nz) =
+        create_test_user(&state, UserRole::User, false, "Pacific/Auckland", 10).await;
+    let (user_la, token_la, today_la) =
+        create_test_user(&state, UserRole::User, false, "America/Los_Angeles", 10).await;
+
+    // Default ?date uses each user's local today in their timezone.
+    let (s_nz, b_nz) = get_json(&app, "/v1/day-summary", &token_nz).await;
+    let (s_la, b_la) = get_json(&app, "/v1/day-summary", &token_la).await;
+    assert_eq!(s_nz, StatusCode::OK);
+    assert_eq!(s_la, StatusCode::OK);
+    assert_eq!(b_nz["date"], today_nz.to_string());
+    assert_eq!(b_la["date"], today_la.to_string());
+
+    // Yesterday..=today-6 allowed; future or today-7 or unknown query param rejected with 400.
+    let six_days_ago = today_nz - Duration::days(6);
+    let seven_days_ago = today_nz - Duration::days(7);
+    let tomorrow = today_nz + Duration::days(1);
+
+    let (s_6, b_6) = get_json(
+        &app,
+        &format!("/v1/day-summary?date={six_days_ago}"),
+        &token_nz,
+    )
+    .await;
+    assert_eq!(s_6, StatusCode::OK);
+    assert_eq!(b_6["date"], six_days_ago.to_string());
+
+    let (s_7, _) = get_json(
+        &app,
+        &format!("/v1/day-summary?date={seven_days_ago}"),
+        &token_nz,
+    )
+    .await;
+    assert_eq!(s_7, StatusCode::BAD_REQUEST);
+
+    let (s_fut, _) = get_json(&app, &format!("/v1/day-summary?date={tomorrow}"), &token_nz).await;
+    assert_eq!(s_fut, StatusCode::BAD_REQUEST);
+
+    let (s_unk, _) = get_json(&app, "/v1/day-summary?extra=1", &token_nz).await;
+    assert_eq!(s_unk, StatusCode::BAD_REQUEST);
+
+    cleanup_users(&state.pool, &[user_nz.id, user_la.id]).await;
+}
+
+#[tokio::test]
+async fn test_day_summary_performance_400_day_history() {
+    let (app, state) = setup_test_app().await;
+    let (user, token, today) = create_test_user(&state, UserRole::User, false, "UTC", 400).await;
+
+    let mut action_ids = Vec::new();
+    for g in 0..3 {
+        let gid = insert_goal(
+            &state.pool,
+            user.id,
+            &format!("Perf Goal {g}"),
+            "#10b981",
+            400,
+            None,
+        )
+        .await;
+        for a in 0..5 {
+            let aid = insert_action(
+                &state.pool,
+                gid,
+                user.id,
+                &format!("Perf Action {g}-{a}"),
+                20,
+                400,
+                None,
+            )
+            .await;
+            action_ids.push(aid);
+        }
+    }
+
+    let mut bulk_actions = Vec::new();
+    let mut bulk_dates = Vec::new();
+    let mut bulk_statuses = Vec::new();
+    let mut bulk_coins = Vec::new();
+    for d in 0..400_i64 {
+        let date = today - Duration::days(d);
+        for (idx, aid) in action_ids.iter().enumerate() {
+            if (d as usize + idx) % 4 != 0 {
+                bulk_actions.push(*aid);
+                bulk_dates.push(date);
+                bulk_statuses.push("done".to_string());
+                bulk_coins.push(10);
+            }
+        }
+    }
+
+    sqlx::query!(
+        r#"
+        INSERT INTO action_logs (user_id, action_id, log_date, status, coins_earned)
+        SELECT $1, u.action_id, u.log_date, u.status, u.coins_earned
+        FROM UNNEST($2::uuid[], $3::date[], $4::text[], $5::int4[])
+             AS u(action_id, log_date, status, coins_earned)
+        "#,
+        user.id,
+        &bulk_actions,
+        &bulk_dates,
+        &bulk_statuses,
+        &bulk_coins
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let t0 = Instant::now();
+    let (st, body) = get_json(&app, "/v1/day-summary", &token).await;
+    let elapsed_ms = t0.elapsed().as_millis();
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["planned_actions"], 15);
+    assert!(body["course_days_total"].as_i64().unwrap() >= 390);
+    println!("Perf day-summary 400d x 3 goals x 5 actions: {elapsed_ms}ms");
+    assert!(elapsed_ms < 2000);
+
+    cleanup_users(&state.pool, &[user.id]).await;
+}

@@ -20,6 +20,7 @@ import {
 } from "./api";
 import { toast } from "sonner";
 import { clearCountdownStorage } from "./sound-and-timer";
+import { clearDayCompleteShownStorage } from "../components/today/day-complete-model";
 
 interface AuthContextType {
   user: User | null;
@@ -192,6 +193,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // continue clearing local session even if endpoint errors
     } finally {
       clearCountdownStorage();
+      clearDayCompleteShownStorage();
       clearSessionState();
       toast.info("Logged out");
       router.replace("/login");

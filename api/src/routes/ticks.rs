@@ -274,14 +274,15 @@ pub async fn upsert_tick(
                 if row.coins_earned > 0 {
                     let tx_inserted = sqlx::query_scalar!(
                         r#"
-                        INSERT INTO coin_transactions (user_id, amount, ref_type, ref_id, description)
-                        VALUES ($1, $2, 'habit_tick', $3, $4)
+                        INSERT INTO coin_transactions (user_id, amount, ref_type, ref_id, award_date, description)
+                        VALUES ($1, $2, 'habit_tick', $3, $4, $5)
                         ON CONFLICT (ref_type, ref_id) DO NOTHING
                         RETURNING id
                         "#,
                         auth_user.id,
                         row.coins_earned,
                         row.id,
+                        target_date,
                         format!("Completed {}", action.title)
                     )
                     .fetch_optional(&mut *tx)
@@ -360,14 +361,15 @@ pub async fn upsert_tick(
                 if row.coins_earned > 0 {
                     let rev_inserted = sqlx::query_scalar!(
                         r#"
-                        INSERT INTO coin_transactions (user_id, amount, ref_type, ref_id, description)
-                        VALUES ($1, $2, 'habit_reversal', $3, $4)
+                        INSERT INTO coin_transactions (user_id, amount, ref_type, ref_id, award_date, description)
+                        VALUES ($1, $2, 'habit_reversal', $3, $4, $5)
                         ON CONFLICT (ref_type, ref_id) DO NOTHING
                         RETURNING id
                         "#,
                         auth_user.id,
                         -row.coins_earned,
                         row.id,
+                        target_date,
                         format!("Marked {} missed", action.title)
                     )
                     .fetch_optional(&mut *tx)
@@ -423,14 +425,15 @@ pub async fn upsert_tick(
                 if potential_coins > 0 {
                     let tx_inserted = sqlx::query_scalar!(
                         r#"
-                        INSERT INTO coin_transactions (user_id, amount, ref_type, ref_id, description)
-                        VALUES ($1, $2, 'habit_tick', $3, $4)
+                        INSERT INTO coin_transactions (user_id, amount, ref_type, ref_id, award_date, description)
+                        VALUES ($1, $2, 'habit_tick', $3, $4, $5)
                         ON CONFLICT (ref_type, ref_id) DO NOTHING
                         RETURNING id
                         "#,
                         auth_user.id,
                         potential_coins,
                         row.id,
+                        target_date,
                         format!("Completed {}", action.title)
                     )
                     .fetch_optional(&mut *tx)
@@ -571,14 +574,15 @@ pub async fn undo_tick(
     if deleted.coins_earned > 0 {
         let rev_inserted = sqlx::query_scalar!(
             r#"
-            INSERT INTO coin_transactions (user_id, amount, ref_type, ref_id, description)
-            VALUES ($1, $2, 'habit_reversal', $3, $4)
+            INSERT INTO coin_transactions (user_id, amount, ref_type, ref_id, award_date, description)
+            VALUES ($1, $2, 'habit_reversal', $3, $4, $5)
             ON CONFLICT (ref_type, ref_id) DO NOTHING
             RETURNING id
             "#,
             auth_user.id,
             -deleted.coins_earned,
             deleted.id,
+            target_date,
             format!("Undid {}", action.title)
         )
         .fetch_optional(&mut *tx)

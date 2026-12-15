@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH user_ctx AS (\n            SELECT\n                id,\n                role,\n                is_premium,\n                premium_until,\n                COALESCE(NULLIF(timezone, ''), 'UTC') AS tz,\n                (now() AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'UTC'))::date AS local_today,\n                (created_at AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'UTC'))::date AS account_start_date\n            FROM users\n            WHERE id = $1\n        ),\n        params AS (\n            SELECT\n                id,\n                role,\n                is_premium,\n                premium_until,\n                tz,\n                local_today,\n                account_start_date,\n                COALESCE($2::date, local_today) AS target_date,\n                (\n                    COALESCE($2::date, local_today) >= (local_today - 6)\n                    AND COALESCE($2::date, local_today) <= local_today\n                ) AS date_valid\n            FROM user_ctx\n        ),\n        days AS (\n            SELECT gs::date AS stat_date\n            FROM params p\n            CROSS JOIN LATERAL generate_series(\n                LEAST(p.account_start_date, p.target_date),\n                p.target_date,\n                interval '1 day'\n            ) AS gs\n            WHERE p.date_valid\n        ),\n        active_actions AS (\n            SELECT\n                a.id,\n                COALESCE(a.duration_minutes, 20)::integer AS duration_minutes,\n                (a.created_at AT TIME ZONE p.tz)::date AS created_date,\n                CASE\n                    WHEN a.is_archived THEN COALESCE((a.archived_at AT TIME ZONE p.tz)::date, '-infinity'::date)\n                    WHEN g.is_archived THEN COALESCE((g.archived_at AT TIME ZONE p.tz)::date, '-infinity'::date)\n                    ELSE NULL\n                END AS inactive_on_date\n            FROM daily_actions a\n            JOIN goals g ON g.id = a.goal_id AND g.user_id = a.user_id\n            CROSS JOIN params p\n            WHERE a.user_id = p.id\n              AND p.date_valid\n        ),\n        per_day AS (\n            SELECT\n                d.stat_date,\n                COUNT(a.id)::integer AS planned_actions,\n                COUNT(CASE WHEN l.status = 'done' THEN 1 END)::integer AS done_actions,\n                COALESCE(SUM(a.duration_minutes), 0)::integer AS planned_minutes,\n                COALESCE(\n                    SUM(CASE WHEN l.status = 'done' THEN a.duration_minutes ELSE 0 END),\n                    0\n                )::integer AS done_minutes\n            FROM days d\n            CROSS JOIN params p\n            LEFT JOIN active_actions a\n              ON a.created_date <= d.stat_date\n             AND (a.inactive_on_date IS NULL OR a.inactive_on_date > d.stat_date)\n            LEFT JOIN action_logs l\n              ON l.action_id = a.id\n             AND l.user_id = p.id\n             AND l.log_date = d.stat_date\n            GROUP BY d.stat_date\n        ),\n        target_coins AS (\n            SELECT COALESCE(SUM(c.amount), 0)::integer AS coins_earned_net\n            FROM params p\n            LEFT JOIN coin_transactions c\n              ON c.user_id = p.id\n             AND p.date_valid\n             AND c.ref_type IN ('habit_tick', 'habit_reversal', 'todo_completed')\n             AND COALESCE(c.award_date, (c.created_at AT TIME ZONE p.tz)::date) = p.target_date\n        )\n        SELECT\n            p.role AS \"role!: UserRole\",\n            p.is_premium AS \"is_premium!\",\n            p.premium_until AS \"premium_until?\",\n            p.local_today AS \"local_today!\",\n            p.target_date AS \"target_date!\",\n            p.date_valid AS \"date_valid!\",\n            tc.coins_earned_net AS \"coins_earned_net!\",\n            pd.stat_date AS \"stat_date?\",\n            COALESCE(pd.planned_actions, 0)::integer AS \"planned_actions!\",\n            COALESCE(pd.done_actions, 0)::integer AS \"done_actions!\",\n            COALESCE(pd.planned_minutes, 0)::integer AS \"planned_minutes!\",\n            COALESCE(pd.done_minutes, 0)::integer AS \"done_minutes!\"\n        FROM params p\n        CROSS JOIN target_coins tc\n        LEFT JOIN per_day pd ON p.date_valid\n        ORDER BY pd.stat_date ASC NULLS FIRST\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "role!: UserRole",
+        "type_info": {
+          "Custom": {
+            "name": "user_role",
+            "kind": {
+              "Enum": [
+                "user",
+                "subadmin",
+                "admin"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "is_premium!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "premium_until?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 3,
+        "name": "local_today!",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 4,
+        "name": "target_date!",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 5,
+        "name": "date_valid!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "coins_earned_net!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 7,
+        "name": "stat_date?",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 8,
+        "name": "planned_actions!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "done_actions!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "planned_minutes!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 11,
+        "name": "done_minutes!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "505fd3d45b67d31a54b647e6157d5d8e952e27f36820a3e73cb65c9b46a58c6a"
+}
