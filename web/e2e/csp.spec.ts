@@ -125,6 +125,13 @@ test.describe("CSP & security headers compliance", () => {
     await page.keyboard.press("Space");
     await expect(page.locator('[data-testid^="habit-row-"]')).toHaveCount(0);
 
+    // 3b. Day-complete & share card preview (exercises img-src blob: under CSP)
+    await expect(page.getByTestId("day-complete-dialog")).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId("share-this-day-button").click();
+    await expect(page.getByTestId("share-card-preview-img")).toBeVisible({ timeout: 5_000 });
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("day-complete-dialog")).toHaveCount(0);
+
     // 4. Rewards section interaction
     const rewardsSection = page.getByTestId("rewards-section");
     await expect(rewardsSection).toBeVisible();

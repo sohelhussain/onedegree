@@ -95,6 +95,7 @@ impl Modify for SecurityAddon {
         routes::stats::get_goals_stats,
         routes::stats::get_radar_stats,
         routes::stats::get_heatmap_stats,
+        routes::stats::get_day_summary,
         routes::rewards::list_rewards,
         routes::rewards::create_reward,
         routes::rewards::update_reward,
@@ -138,6 +139,7 @@ impl Modify for SecurityAddon {
             models::RadarStatsResponse,
             models::HeatmapDay,
             models::HeatmapStatsResponse,
+            models::DaySummaryResponse,
             models::RewardCategory,
             models::RewardResponse,
             models::ListRewardsResponse,
@@ -310,6 +312,7 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
         .route("/v1/stats/goals", get(routes::stats::get_goals_stats))
         .route("/v1/stats/radar", get(routes::stats::get_radar_stats))
         .route("/v1/stats/heatmap", get(routes::stats::get_heatmap_stats))
+        .route("/v1/day-summary", get(routes::stats::get_day_summary))
         // Rewards
         .route(
             "/v1/rewards",

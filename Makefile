@@ -1,4 +1,4 @@
-.PHONY: help db-up db-down db-logs dev dev-lan dev-mail dev-api dev-api-neon dev-web stop build check clean seed seed-history e2e
+.PHONY: help db-up db-down db-logs dev dev-lan dev-mail dev-api dev-api-neon dev-web stop build check clean seed seed-history e2e ci
 
 # Default target
 help:
@@ -21,6 +21,7 @@ help:
 	@echo "  make seed          Seed sample goals for latest local user"
 	@echo "  make seed-history  Seed 400 days of synthetic stats history locally (optional EMAIL=addr)"
 	@echo "  make e2e           Run Playwright suite under caffeinate -di"
+	@echo "  make ci            Run full CI checks locally in CI order (without browser install)"
 	@echo "========================================================================"
 
 # Database Commands
@@ -222,3 +223,63 @@ seed-history:
 e2e:
 	@command -v caffeinate >/dev/null 2>&1 || { echo "Error: caffeinate is required on macOS to keep the display awake during WebKit E2E tests." >&2; exit 1; }
 	cd web && caffeinate -di pnpm exec playwright test
+
+ci:
+	@set -eu; \
+	if [ -n "$${DATABASE_URL:-}" ] && ! echo "$$DATABASE_URL" | grep -qE '(@|//)(localhost|127\.0\.0\.1)(:|/|$$)'; then \
+		echo "Error: make ci refuses non-local DATABASE_URL." >&2; exit 1; \
+	fi; \
+	rustc --version; \
+	rust_ver=$$(rustc --version | awk '{print $$2}'); \
+	if [ "$$(printf '%s\n' "1.85.0" "$$rust_ver" | sort -V | head -n1)" != "1.85.0" ]; then \
+		echo "Error: Rust $$rust_ver is older than required 1.85.0 for edition 2024." >&2; exit 1; \
+	fi; \
+	jwt_secret=$$(openssl rand -hex 32); \
+	export APP_ENV=test; \
+	export DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/onedegree"; \
+	export CORS_ORIGIN="http://localhost:3000"; \
+	export WEB_BASE_URL="http://localhost:3000"; \
+	export GOOGLE_CLIENT_ID="ci-fake-google-client-id.apps.googleusercontent.com"; \
+	export ADMIN_EMAILS="ci-admin@example.test"; \
+	export JWT_SECRET="$$jwt_secret"; \
+	export NEXT_PUBLIC_API_URL="http://localhost:8080/v1"; \
+	export NEXT_PUBLIC_GOOGLE_CLIENT_ID="ci-fake-google-client-id.apps.googleusercontent.com"; \
+	docker compose up -d --wait postgres; \
+	echo "=== [1/4] API checks ==="; \
+	(cd api && MAILER=console cargo fmt --check && \
+		MAILER=console SQLX_OFFLINE=true cargo clippy --all-targets -- -D warnings && \
+		MAILER=console SQLX_OFFLINE=true cargo sqlx prepare --check -- --tests && \
+		MAILER=console cargo test -- --test-threads=1); \
+	echo "=== [2/4] Web checks ==="; \
+	(cd web && pnpm install --frozen-lockfile --ignore-scripts && \
+		pnpm lint && pnpm build && \
+		node --test src/components/today/day-complete-model.test.ts src/lib/sound-and-timer.test.ts src/lib/dev-origins.test.ts); \
+	echo "=== [3/4] E2E Chromium (production web + test API) ==="; \
+	(cd api && SQLX_OFFLINE=true cargo build); \
+	outbox="/tmp/onedegree-mail-outbox.jsonl"; \
+	rm -f "$$outbox"; \
+	( \
+		api_pid=""; web_pid=""; \
+		cleanup() { \
+			[ -n "$$api_pid" ] && kill "$$api_pid" 2>/dev/null || true; \
+			[ -n "$$web_pid" ] && kill "$$web_pid" 2>/dev/null || true; \
+			wait 2>/dev/null || true; \
+		}; \
+		trap cleanup EXIT INT TERM; \
+		MAILER=file MAIL_OUTBOX_PATH="$$outbox" ./api/target/debug/api > /tmp/local-ci-api.log 2>&1 & \
+		api_pid=$$!; \
+		pnpm --dir web start > /tmp/local-ci-web.log 2>&1 & \
+		web_pid=$$!; \
+		i=0; while [ $$i -lt 40 ]; do curl -sf http://127.0.0.1:8080/health >/dev/null && break; i=$$((i+1)); sleep 1; done; \
+		curl -sf http://127.0.0.1:8080/health >/dev/null; \
+		i=0; while [ $$i -lt 30 ]; do curl -sf http://127.0.0.1:3000/login >/dev/null && break; i=$$((i+1)); sleep 1; done; \
+		curl -sf http://127.0.0.1:3000/login >/dev/null; \
+		PW_EXPECT_PROD_CSP=1 pnpm --dir web exec playwright test --project=chromium; \
+	); \
+	echo "=== [4/4] Dependency audit ==="; \
+	if command -v cargo-audit >/dev/null 2>&1; then \
+		(cd api && cargo audit); \
+	else \
+		echo "Notice: cargo-audit not installed locally (runs in CI audit job)."; \
+	fi; \
+	(cd web && pnpm audit --prod --audit-level=high)

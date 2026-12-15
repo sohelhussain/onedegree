@@ -451,3 +451,10 @@ export function listRewardRedemptionsApi(
 ): Promise<import("./types").ListRedemptionsResponse> {
   return apiClient(`/rewards/redemptions?limit=${limit}&offset=${offset}`);
 }
+
+export function getDaySummaryApi(
+  date?: string
+): Promise<import("./types").DaySummaryResponse> {
+  const qs = date ? `?date=${encodeURIComponent(date)}` : "";
+  return apiClient(`/day-summary${qs}`);
+}

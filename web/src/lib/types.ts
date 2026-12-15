@@ -259,6 +259,23 @@ export interface HeatmapStatsResponse {
   days: HeatmapDay[];
 }
 
+export interface DaySummaryResponse {
+  date: string;
+  planned_actions: number;
+  done_actions: number;
+  planned_minutes: number;
+  done_minutes: number;
+  is_complete: boolean;
+  coins_earned_net: number;
+  streak_current: number;
+  course_days_total: number;
+  is_course_day: boolean;
+  next_stamp_day: number | null;
+  days_to_next_stamp: number | null;
+  previous_day_planned_minutes: number;
+  previous_day_done_minutes: number;
+}
+
 export type RewardCategory = "food" | "fun" | "shopping" | "rest" | "custom";
 
 export interface RewardItem {

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE daily_actions SET is_archived = TRUE, archived_at = now() WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "65a46a1bc6c90117c1af9171ce773f21dff18e5b621cfbca800bed79445347d2"
+}
