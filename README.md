@@ -69,6 +69,10 @@ onedegree/
 ### Day-Complete & Share Card
 - Completing all planned habits on Today computes Day `N` course progress via `GET /v1/day-summary` and opens the Day-complete celebration sheet/dialog (using original SVG `<Pilot />` & `<Route />` visuals) with an optional client-side `1080×1350` PNG share card (`1degree-day-N.png`) that never includes email, account profile, habit titles, or trigger notes.
 
+### Continuous Integration (`make ci`)
+- GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml), documented in [`docs/ci.md`](docs/ci.md)) runs secrets-free `api`, `web`, `e2e` (Chromium), `audit`, and scheduled/push `webkit` checks using runtime `JWT_SECRET` generation and `ubuntu-24.04` Docker Compose Postgres.
+- Run the same verification sequence locally (without reinstalling browsers) with `make ci`.
+
 ---
 
 ## Required Environment Variables
