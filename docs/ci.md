@@ -8,6 +8,7 @@
 - **Permissions:** top-level `contents: read`.
 - **Concurrency:** cancels in-progress runs on the same ref (`${{ github.workflow }}-${{ github.ref }}`).
 - **Rust Toolchain Pin:** [`rust-toolchain.toml`](../rust-toolchain.toml) pins exact Rust `1.100.1` (with `rustfmt` and `clippy`) so local laptops and `ubuntu-24.04` CI match. Bumping the toolchain version is a deliberate PR.
+- **Dependency Age Policy Exception:** `serde_json` `1.0.157` (published 2026-12-07, 9 days old) was approved under a conditional 14-day exception after verifying owners (`dtolnay` / `github:serde-rs:publish`) and inspecting the `1.0.154 -> 1.0.157` source diff to remediate `RUSTSEC-2026-0659`, `RUSTSEC-2026-0650`, and `RUSTSEC-2026-0649`.
 
 ## Jobs
 
