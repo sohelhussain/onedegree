@@ -700,7 +700,7 @@ async fn test_stats_performance_5_goals_366_days() {
     for d in 0..366_i64 {
         let date = today - Duration::days(d);
         for (idx, aid) in action_ids_vec.iter().enumerate() {
-            if (d as usize + idx) % 3 != 0 {
+            if !(d as usize + idx).is_multiple_of(3) {
                 bulk_actions.push(*aid);
                 bulk_dates.push(date);
                 bulk_statuses.push("done".to_string());
@@ -1117,7 +1117,7 @@ async fn test_day_summary_performance_400_day_history() {
     for d in 0..400_i64 {
         let date = today - Duration::days(d);
         for (idx, aid) in action_ids.iter().enumerate() {
-            if (d as usize + idx) % 4 != 0 {
+            if !(d as usize + idx).is_multiple_of(4) {
                 bulk_actions.push(*aid);
                 bulk_dates.push(date);
                 bulk_statuses.push("done".to_string());

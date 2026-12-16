@@ -1,0 +1,26 @@
+# Cargo-audit configuration for api/.
+# Only crates verified NOT compiled into the runtime `api` binary may be ignored.
+# Do NOT ignore any advisory for a crate linked into `api`.
+
+[advisories]
+ignore = [
+    # zip v3.0.0 — build-dependency only (utoipa-swagger-ui build script), not linked into `api`.
+    # Evidence: `cargo tree -e normal -i zip` returns empty; `cargo tree -i zip` shows only `[build-dependencies] -> utoipa-swagger-ui v9.0.2`.
+    # Review by: 2027-01-15
+    "RUSTSEC-2026-0369",
+    "RUSTSEC-2026-0429",
+    "RUSTSEC-2026-0367",
+    "RUSTSEC-2026-0368",
+    "RUSTSEC-2026-0548",
+    "RUSTSEC-2026-0545",
+
+    # rsa — unused in `api` (pulled into Cargo.lock by non-postgres sqlx driver entries).
+    # Evidence: `cargo tree -e normal -i rsa` and `cargo tree -i rsa` return empty for `api` (Postgres-only features).
+    # Review by: 2027-01-15
+    "RUSTSEC-2023-0071",
+
+    # libsqlite3-sys — unused in `api` (pulled into Cargo.lock by sqlx's SQLite driver, disabled here).
+    # Evidence: `cargo tree -e normal -i libsqlite3-sys` and `cargo tree -i libsqlite3-sys` return empty for `api`.
+    # Review by: 2027-01-15
+    "RUSTSEC-2026-0459",
+]

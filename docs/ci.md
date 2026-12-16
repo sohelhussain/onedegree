@@ -7,6 +7,7 @@
 - **Triggers:** `pull_request` (`dev`, `main`), `push` (`dev`, `main`), nightly `schedule` (`15 2 * * *` UTC for WebKit), and `workflow_dispatch`. Never `pull_request_target`.
 - **Permissions:** top-level `contents: read`.
 - **Concurrency:** cancels in-progress runs on the same ref (`${{ github.workflow }}-${{ github.ref }}`).
+- **Rust Toolchain Pin:** [`rust-toolchain.toml`](../rust-toolchain.toml) pins exact Rust `1.100.1` (with `rustfmt` and `clippy`) so local laptops and `ubuntu-24.04` CI match. Bumping the toolchain version is a deliberate PR.
 
 ## Jobs
 

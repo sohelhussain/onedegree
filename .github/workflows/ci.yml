@@ -110,6 +110,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Enable Corepack pnpm shim for setup-node
+        run: |
+          PNPM_VER=$(node -p "require('./web/package.json').packageManager.split('@')[1]")
+          mkdir -p "$HOME/.local/bin"
+          corepack enable --install-directory "$HOME/.local/bin" pnpm
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          corepack prepare "pnpm@${PNPM_VER}" --activate
+          pnpm --version
+
       - name: Setup Node.js with pnpm cache
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -117,7 +127,7 @@ jobs:
           cache: "pnpm"
           cache-dependency-path: "web/pnpm-lock.yaml"
 
-      - name: Enable Corepack and activate pinned pnpm
+      - name: Activate pinned pnpm under Node 24
         run: |
           PNPM_VER=$(node -p "require('./web/package.json').packageManager.split('@')[1]")
           corepack enable pnpm
@@ -188,6 +198,15 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-api-
 
+      - name: Enable Corepack pnpm shim for setup-node
+        run: |
+          PNPM_VER=$(node -p "require('./web/package.json').packageManager.split('@')[1]")
+          mkdir -p "$HOME/.local/bin"
+          corepack enable --install-directory "$HOME/.local/bin" pnpm
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          corepack prepare "pnpm@${PNPM_VER}" --activate
+
       - name: Setup Node.js with pnpm cache
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -195,7 +214,7 @@ jobs:
           cache: "pnpm"
           cache-dependency-path: "web/pnpm-lock.yaml"
 
-      - name: Enable Corepack and activate pinned pnpm
+      - name: Activate pinned pnpm under Node 24
         run: |
           PNPM_VER=$(node -p "require('./web/package.json').packageManager.split('@')[1]")
           corepack enable pnpm
@@ -328,6 +347,15 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-api-
 
+      - name: Enable Corepack pnpm shim for setup-node
+        run: |
+          PNPM_VER=$(node -p "require('./web/package.json').packageManager.split('@')[1]")
+          mkdir -p "$HOME/.local/bin"
+          corepack enable --install-directory "$HOME/.local/bin" pnpm
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          corepack prepare "pnpm@${PNPM_VER}" --activate
+
       - name: Setup Node.js with pnpm cache
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -335,7 +363,7 @@ jobs:
           cache: "pnpm"
           cache-dependency-path: "web/pnpm-lock.yaml"
 
-      - name: Enable Corepack and activate pinned pnpm
+      - name: Activate pinned pnpm under Node 24
         run: |
           PNPM_VER=$(node -p "require('./web/package.json').packageManager.split('@')[1]")
           corepack enable pnpm

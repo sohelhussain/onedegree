@@ -98,12 +98,11 @@ fn get_client_ip(
         return peer_ip();
     }
 
-    if let Some(ref hdr_name) = config.trust_client_ip_header {
-        if let Some(raw_val) = headers.get(hdr_name.as_str()).and_then(|v| v.to_str().ok()) {
-            if let Ok(ip) = raw_val.trim().parse::<std::net::IpAddr>() {
-                return ip.to_string();
-            }
-        }
+    if let Some(ref hdr_name) = config.trust_client_ip_header
+        && let Some(raw_val) = headers.get(hdr_name.as_str()).and_then(|v| v.to_str().ok())
+        && let Ok(ip) = raw_val.trim().parse::<std::net::IpAddr>()
+    {
+        return ip.to_string();
     }
 
     if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
@@ -173,10 +172,10 @@ fn validate_and_normalize_name(raw: Option<String>) -> Result<Option<String>, Ap
 }
 
 fn extract_refresh_token(headers: &HeaderMap, body: &RefreshRequest) -> Option<String> {
-    if let Some(token) = &body.refresh_token {
-        if !token.trim().is_empty() {
-            return Some(token.clone());
-        }
+    if let Some(token) = &body.refresh_token
+        && !token.trim().is_empty()
+    {
+        return Some(token.clone());
     }
 
     headers
@@ -611,13 +610,14 @@ pub async fn register(
             .await
             .is_ok();
 
-        if cooldown_ok && daily_ok {
-            if let Err(err) = state.mailer.send_existing_account_notice(&email).await {
-                tracing::error!(
-                    "Failed to dispatch existing-account notice during registration: {}",
-                    err
-                );
-            }
+        if cooldown_ok
+            && daily_ok
+            && let Err(err) = state.mailer.send_existing_account_notice(&email).await
+        {
+            tracing::error!(
+                "Failed to dispatch existing-account notice during registration: {}",
+                err
+            );
         }
 
         return Ok(generic_response);
@@ -1171,41 +1171,41 @@ pub async fn forgot_password(
     .fetch_optional(&state.pool)
     .await?;
 
-    if let Some(u) = user {
-        if u.password_hash.is_some() {
-            let raw_token = jwt::generate_refresh_token();
-            let token_hash = jwt::hash_refresh_token(&raw_token);
-            let expires_at = Utc::now() + Duration::hours(1); // 1 hour expiry for reset
+    if let Some(u) = user
+        && u.password_hash.is_some()
+    {
+        let raw_token = jwt::generate_refresh_token();
+        let token_hash = jwt::hash_refresh_token(&raw_token);
+        let expires_at = Utc::now() + Duration::hours(1); // 1 hour expiry for reset
 
-            let mut tx = state.pool.begin().await?;
-            let _ = sqlx::query!(
+        let mut tx = state.pool.begin().await?;
+        let _ = sqlx::query!(
                 "UPDATE password_reset_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL",
                 u.id
             )
             .execute(&mut *tx)
             .await;
 
-            let _ = sqlx::query!(
-                r#"
+        let _ = sqlx::query!(
+            r#"
                 INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
                 VALUES ($1, $2, $3)
                 "#,
-                u.id,
-                token_hash,
-                expires_at
-            )
-            .execute(&mut *tx)
-            .await;
+            u.id,
+            token_hash,
+            expires_at
+        )
+        .execute(&mut *tx)
+        .await;
 
-            let _ = tx.commit().await;
+        let _ = tx.commit().await;
 
-            if let Err(err) = state
-                .mailer
-                .send_password_reset_email(&email, &raw_token)
-                .await
-            {
-                tracing::error!("Failed to dispatch password reset email: {}", err);
-            }
+        if let Err(err) = state
+            .mailer
+            .send_password_reset_email(&email, &raw_token)
+            .await
+        {
+            tracing::error!("Failed to dispatch password reset email: {}", err);
         }
     }
 
