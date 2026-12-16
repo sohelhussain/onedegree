@@ -248,7 +248,8 @@ ci:
 	echo "=== [1/4] API checks ==="; \
 	(cd api && MAILER=console cargo fmt --check && \
 		MAILER=console SQLX_OFFLINE=true cargo clippy --all-targets -- -D warnings && \
-		MAILER=console SQLX_OFFLINE=true cargo sqlx prepare --check -- --tests && \
+		cargo sqlx migrate run && \
+		cargo sqlx prepare --check -- --tests && \
 		MAILER=console cargo test -- --test-threads=1); \
 	echo "=== [2/4] Web checks ==="; \
 	(cd web && pnpm install --frozen-lockfile --ignore-scripts && \

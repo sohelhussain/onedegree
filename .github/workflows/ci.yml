@@ -90,9 +90,11 @@ jobs:
           SQLX_OFFLINE: "true"
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Check SQLx offline metadata
+      - name: Apply migrations and check SQLx offline metadata
         working-directory: api
-        run: SQLX_OFFLINE=true cargo sqlx prepare --check -- --tests
+        run: |
+          cargo sqlx migrate run
+          cargo sqlx prepare --check -- --tests
 
       - name: Run Rust test suite
         working-directory: api
