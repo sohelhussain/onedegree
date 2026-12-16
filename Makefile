@@ -244,6 +244,7 @@ ci:
 	export JWT_SECRET="$$jwt_secret"; \
 	export NEXT_PUBLIC_API_URL="http://localhost:8080/v1"; \
 	export NEXT_PUBLIC_GOOGLE_CLIENT_ID="ci-fake-google-client-id.apps.googleusercontent.com"; \
+	export NEXT_PUBLIC_ENABLE_EMAIL_AUTH="true"; \
 	docker compose up -d --wait postgres; \
 	echo "=== [1/4] API checks ==="; \
 	(cd api && MAILER=console cargo fmt --check && \

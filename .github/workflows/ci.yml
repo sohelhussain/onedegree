@@ -108,6 +108,7 @@ jobs:
     env:
       NEXT_PUBLIC_API_URL: http://localhost:8080/v1
       NEXT_PUBLIC_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
+      NEXT_PUBLIC_ENABLE_EMAIL_AUTH: "true"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -173,6 +174,7 @@ jobs:
       ADMIN_EMAILS: ci-admin@example.test
       NEXT_PUBLIC_API_URL: http://localhost:8080/v1
       NEXT_PUBLIC_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
+      NEXT_PUBLIC_ENABLE_EMAIL_AUTH: "true"
       PW_EXPECT_PROD_CSP: "1"
     steps:
       - name: Checkout repository
@@ -322,6 +324,7 @@ jobs:
       ADMIN_EMAILS: ci-admin@example.test
       NEXT_PUBLIC_API_URL: http://localhost:8080/v1
       NEXT_PUBLIC_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
+      NEXT_PUBLIC_ENABLE_EMAIL_AUTH: "true"
       PW_EXPECT_PROD_CSP: "1"
     steps:
       - name: Checkout repository
