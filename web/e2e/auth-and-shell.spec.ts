@@ -163,8 +163,13 @@ async function assertNoTokensInWebStorage(page: Page) {
 }
 
 function isAllowedExpectedConsoleError(text: string): boolean {
+  const isSyntheticCiClient = Boolean(
+    process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.startsWith("ci-fake-")
+  );
   return (
     text.includes("[GSI_LOGGER]: The given origin is not allowed for the given client ID") ||
+    (isSyntheticCiClient &&
+      text.includes("[GSI_LOGGER]: The given client ID is not found.")) ||
     (text.includes("accounts.google.com/gsi/button") && text.includes("403")) ||
     text.includes("Failed to load resource: the server responded with a status of 403") ||
     text.includes("Failed to load resource: the server responded with a status of 401 (Unauthorized)")

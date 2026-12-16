@@ -13,12 +13,12 @@ use api::{
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if let Err(err) = dotenvy::dotenv() {
-        if !matches!(err, dotenvy::Error::Io(_)) {
-            eprintln!(
-                "Warning: .env contains a syntax error and was only partially loaded; relying on process environment variables."
-            );
-        }
+    if let Err(err) = dotenvy::dotenv()
+        && !matches!(err, dotenvy::Error::Io(_))
+    {
+        eprintln!(
+            "Warning: .env contains a syntax error and was only partially loaded; relying on process environment variables."
+        );
     }
 
     tracing_subscriber::fmt()

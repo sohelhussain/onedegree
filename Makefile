@@ -244,11 +244,13 @@ ci:
 	export JWT_SECRET="$$jwt_secret"; \
 	export NEXT_PUBLIC_API_URL="http://localhost:8080/v1"; \
 	export NEXT_PUBLIC_GOOGLE_CLIENT_ID="ci-fake-google-client-id.apps.googleusercontent.com"; \
+	export NEXT_PUBLIC_ENABLE_EMAIL_AUTH="true"; \
 	docker compose up -d --wait postgres; \
 	echo "=== [1/4] API checks ==="; \
 	(cd api && MAILER=console cargo fmt --check && \
 		MAILER=console SQLX_OFFLINE=true cargo clippy --all-targets -- -D warnings && \
-		MAILER=console SQLX_OFFLINE=true cargo sqlx prepare --check -- --tests && \
+		cargo sqlx migrate run && \
+		cargo sqlx prepare --check -- --tests && \
 		MAILER=console cargo test -- --test-threads=1); \
 	echo "=== [2/4] Web checks ==="; \
 	(cd web && pnpm install --frozen-lockfile --ignore-scripts && \
