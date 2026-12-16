@@ -99,7 +99,7 @@ dev-lan:
 		exit 0; \
 	}; \
 	trap cleanup INT TERM; \
-	(cd api && CORS_ORIGIN="http://$$lan_ip:3000" WEB_BASE_URL="http://$$lan_ip:3000" exec cargo run) & \
+	(cd api && HOST=0.0.0.0 CORS_ORIGIN="http://$$lan_ip:3000" WEB_BASE_URL="http://$$lan_ip:3000" exec cargo run) & \
 	api_pid=$$!; \
 	(cd web && NEXT_PUBLIC_API_URL="http://$$lan_ip:8080" DEV_LAN_HOST="$$lan_ip" exec pnpm exec next dev -H 0.0.0.0) & \
 	web_pid=$$!; \

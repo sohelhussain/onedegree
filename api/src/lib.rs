@@ -2,6 +2,7 @@ pub mod auth;
 pub mod config;
 pub mod errors;
 pub mod mailer;
+pub mod migrations;
 pub mod models;
 pub mod rate_limiter;
 pub mod routes;

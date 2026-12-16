@@ -70,8 +70,13 @@ onedegree/
 - Completing all planned habits on Today computes Day `N` course progress via `GET /v1/day-summary` and opens the Day-complete celebration sheet/dialog (using original SVG `<Pilot />` & `<Route />` visuals) with an optional client-side `1080×1350` PNG share card (`1degree-day-N.png`) that never includes email, account profile, habit titles, or trigger notes.
 
 ### Continuous Integration (`make ci`)
-- GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml), documented in [`docs/ci.md`](docs/ci.md)) runs secrets-free `api`, `web`, `e2e` (Chromium), `audit`, and scheduled/push `webkit` checks using runtime `JWT_SECRET` generation and `ubuntu-24.04` Docker Compose Postgres.
+- GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml), documented in [`docs/ci.md`](docs/ci.md)) runs secrets-free `api`, `web`, `e2e` (Chromium), `container`, `audit`, and scheduled/push `webkit` checks using runtime `JWT_SECRET` generation and `ubuntu-24.04` Docker Compose Postgres.
 - Run the same verification sequence locally (without reinstalling browsers) with `make ci`.
+
+### Production Container & Deployment Readiness
+- See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for the multi-stage non-root distroless API container ([`api/Dockerfile`](api/Dockerfile)), explicit `api migrate` deployment order, production env var checklist, Neon PITR backup/restore drill, rollback policy, Cloudflare web comparison, and PWA `#8` prep notes.
+- Validate production/staging variables without printing values: `./scripts/check-prod-env.sh [env-file]`.
+- Run credential-free deployment smoke checks: `./scripts/smoke.sh <api-base-url> [web-base-url]`.
 
 ---
 

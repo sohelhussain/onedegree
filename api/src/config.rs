@@ -1,3 +1,5 @@
+use std::net::{IpAddr, Ipv4Addr};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppEnv {
     Development,
@@ -36,6 +38,7 @@ pub enum MailerKind {
 pub struct Config {
     pub app_env: AppEnv,
     pub database_url: String,
+    pub host: IpAddr,
     pub port: u16,
     pub jwt_secret: String,
     pub jwt_access_expiration_secs: i64,
@@ -60,6 +63,7 @@ impl std::fmt::Debug for Config {
         f.debug_struct("Config")
             .field("app_env", &self.app_env)
             .field("database_url", &"[redacted]")
+            .field("host", &self.host)
             .field("port", &self.port)
             .field("jwt_secret", &"[redacted]")
             .field(
@@ -197,7 +201,8 @@ impl Config {
         Ok(trimmed.to_string())
     }
 
-    pub fn try_from_lookup<F>(get: F) -> Result<Self, String>
+    /// Resolve and validate DATABASE_URL for the given APP_ENV without trusting unallowlisted hosts.
+    pub fn resolve_database_url<F>(app_env: AppEnv, get: &F) -> Result<String, String>
     where
         F: Fn(&str) -> Option<String>,
     {
@@ -206,14 +211,6 @@ impl Config {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
-
-        let app_env = AppEnv::from_raw(non_empty("APP_ENV").as_deref());
-
-        let cors_origin_raw = non_empty("CORS_ORIGIN").ok_or_else(|| {
-            "CORS_ORIGIN environment variable is required; refusing to start".to_string()
-        })?;
-        let cors_origin =
-            Self::validate_cors_origin(&cors_origin_raw, app_env.is_production_like())?;
 
         let database_url = match non_empty("DATABASE_URL") {
             Some(url) => url,
@@ -253,6 +250,29 @@ impl Config {
                 }
             }
         }
+
+        Ok(database_url)
+    }
+
+    pub fn try_from_lookup<F>(get: F) -> Result<Self, String>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let non_empty = |key: &str| -> Option<String> {
+            get(key)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+
+        let app_env = AppEnv::from_raw(non_empty("APP_ENV").as_deref());
+
+        let cors_origin_raw = non_empty("CORS_ORIGIN").ok_or_else(|| {
+            "CORS_ORIGIN environment variable is required; refusing to start".to_string()
+        })?;
+        let cors_origin =
+            Self::validate_cors_origin(&cors_origin_raw, app_env.is_production_like())?;
+
+        let database_url = Self::resolve_database_url(app_env, &get)?;
 
         let web_base_url_raw = match non_empty("WEB_BASE_URL") {
             Some(v) => v,
@@ -422,15 +442,34 @@ impl Config {
             None => None,
         };
 
+        let host = match non_empty("HOST") {
+            Some(raw) => raw
+                .parse::<IpAddr>()
+                .map_err(|_| format!("HOST must be a valid IPv4 or IPv6 address, got '{raw}'"))?,
+            None => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        };
+
+        let port = match non_empty("PORT") {
+            Some(raw) => {
+                let parsed: u16 = raw
+                    .parse()
+                    .map_err(|_| format!("PORT must be a valid port (1..=65535), got '{raw}'"))?;
+                if parsed == 0 {
+                    return Err("PORT must be between 1 and 65535".to_string());
+                }
+                parsed
+            }
+            None => 8080,
+        };
+
         let mail_outbox_path = non_empty("MAIL_OUTBOX_PATH")
             .unwrap_or_else(|| "/tmp/onedegree-mail-outbox.jsonl".to_string());
 
         Ok(Self {
             app_env,
             database_url,
-            port: non_empty("PORT")
-                .and_then(|p| p.parse().ok())
-                .unwrap_or(8080),
+            host,
+            port,
             jwt_secret,
             jwt_access_expiration_secs: non_empty("JWT_ACCESS_EXPIRATION_SECS")
                 .and_then(|v| v.parse().ok())
@@ -838,5 +877,43 @@ mod tests {
                 "Expected TRUST_CLIENT_IP_HEADER='{bad_hdr}' to reject"
             );
         }
+    }
+
+    #[test]
+    fn test_host_defaults_loopback_and_parses_explicit_ip() {
+        let default_cfg = Config::try_from_lookup(map_lookup(HashMap::from([
+            ("APP_ENV", "development"),
+            ("CORS_ORIGIN", "http://localhost:3000"),
+        ])))
+        .unwrap();
+        assert_eq!(default_cfg.host, IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!(default_cfg.port, 8080);
+
+        let container_cfg = Config::try_from_lookup(map_lookup(HashMap::from([
+            ("APP_ENV", "development"),
+            ("CORS_ORIGIN", "http://localhost:3000"),
+            ("HOST", "0.0.0.0"),
+            ("PORT", "9090"),
+        ])))
+        .unwrap();
+        assert_eq!(container_cfg.host, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        assert_eq!(container_cfg.port, 9090);
+
+        assert!(
+            Config::try_from_lookup(map_lookup(HashMap::from([
+                ("APP_ENV", "development"),
+                ("CORS_ORIGIN", "http://localhost:3000"),
+                ("HOST", "not-an-ip"),
+            ])))
+            .is_err()
+        );
+        assert!(
+            Config::try_from_lookup(map_lookup(HashMap::from([
+                ("APP_ENV", "development"),
+                ("CORS_ORIGIN", "http://localhost:3000"),
+                ("PORT", "0"),
+            ])))
+            .is_err()
+        );
     }
 }

@@ -1,0 +1,26 @@
+# Exclude VCS, local secrets, web app, docs, and local build artifacts from the API Docker build context.
+.git
+.gitignore
+.github
+.DS_Store
+**/.DS_Store
+
+# Never include any environment / secret / Neon files in Docker build context
+.env
+.env.*
+**/.env
+**/.env.*
+.neon
+**/.neon
+*.pem
+*.key
+*.p12
+
+# Excluded directories not needed by api/Dockerfile
+web
+docs
+scripts
+api/target
+target
+*.log
+api/tests
