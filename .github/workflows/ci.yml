@@ -458,6 +458,26 @@ jobs:
             web/test-results
           retention-days: 7
 
+  container:
+    name: container
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build API container image (offline, non-root distroless, no push)
+        run: |
+          docker build -f api/Dockerfile -t onedegree-api:ci .
+          docker image inspect onedegree-api:ci --format 'SizeBytes={{.Size}} User={{.Config.User}}'
+
+      - name: Scan built image layers and history for secrets or forbidden files
+        run: ./scripts/check-image-secrets.sh onedegree-api:ci
+
+      - name: Run deployment env-script and .dockerignore tests
+        run: ./scripts/test-deploy-scripts.sh
+
   audit:
     name: audit
     if: github.event_name != 'schedule'
