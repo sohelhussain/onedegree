@@ -30,7 +30,6 @@ jobs:
       WEB_BASE_URL: http://localhost:3000
       MAILER: console
       GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
-      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
       ADMIN_EMAILS: ci-admin@example.test
     steps:
       - name: Checkout repository
@@ -173,7 +172,6 @@ jobs:
       MAILER: file
       MAIL_OUTBOX_PATH: /tmp/onedegree-mail-outbox.jsonl
       GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
-      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
       ADMIN_EMAILS: ci-admin@example.test
       NEXT_PUBLIC_API_URL: http://localhost:8080/v1
       NEXT_PUBLIC_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
@@ -324,7 +322,6 @@ jobs:
       MAILER: file
       MAIL_OUTBOX_PATH: /tmp/onedegree-mail-outbox.jsonl
       GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
-      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
       ADMIN_EMAILS: ci-admin@example.test
       NEXT_PUBLIC_API_URL: http://localhost:8080/v1
       NEXT_PUBLIC_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
