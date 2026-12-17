@@ -155,7 +155,8 @@ jobs:
           node --test \
             src/components/today/day-complete-model.test.ts \
             src/lib/sound-and-timer.test.ts \
-            src/lib/dev-origins.test.ts
+            src/lib/dev-origins.test.ts \
+            src/lib/security-headers.test.ts
 
   e2e:
     name: e2e
@@ -477,6 +478,161 @@ jobs:
 
       - name: Run deployment env-script and .dockerignore tests
         run: ./scripts/test-deploy-scripts.sh
+
+  static-export:
+    name: static-export
+    if: github.event_name != 'schedule'
+    needs: [api]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      APP_ENV: test
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/onedegree
+      CORS_ORIGIN: http://localhost:3000
+      WEB_BASE_URL: http://localhost:3000
+      MAILER: file
+      MAIL_OUTBOX_PATH: /tmp/onedegree-mail-outbox.jsonl
+      GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
+      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ci-fake-google-client-id.apps.googleusercontent.com
+      ADMIN_EMAILS: ci-admin@example.test
+      PW_EXPECT_PROD_CSP: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check Rust toolchain version
+        run: |
+          rustc --version
+          RUST_VER=$(rustc --version | awk '{print $2}')
+          REQ_VER="1.85.0"
+          if [ "$(printf '%s\n' "$REQ_VER" "$RUST_VER" | sort -V | head -n1)" != "$REQ_VER" ]; then
+            echo "Error: Rust $RUST_VER is older than required $REQ_VER for Rust edition 2024." >&2
+            exit 1
+          fi
+
+      - name: Restore Cargo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            api/target
+          key: ${{ runner.os }}-cargo-api-${{ hashFiles('api/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-api-
+
+      - name: Enable Corepack pnpm shim for setup-node
+        run: |
+          PNPM_VER=$(node -p "require('./web/package.json').packageManager.split('@')[1]")
+          mkdir -p "$HOME/.local/bin"
+          corepack enable --install-directory "$HOME/.local/bin" pnpm
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          corepack prepare "pnpm@${PNPM_VER}" --activate
+
+      - name: Setup Node.js with pnpm cache
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: "web/pnpm-lock.yaml"
+
+      - name: Activate pinned pnpm under Node 24
+        run: |
+          PNPM_VER=$(node -p "require('./web/package.json').packageManager.split('@')[1]")
+          corepack enable pnpm
+          corepack prepare "pnpm@${PNPM_VER}" --activate
+
+      - name: Install web dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Verify STATIC_EXPORT=1 refuses missing or http API URL and builds with fake https origin
+        working-directory: web
+        run: |
+          if STATIC_EXPORT=1 NEXT_PUBLIC_API_URL="" pnpm build >/dev/null 2>&1; then
+            echo "Expected STATIC_EXPORT=1 to fail without NEXT_PUBLIC_API_URL" >&2
+            exit 1
+          fi
+          if STATIC_EXPORT=1 NEXT_PUBLIC_API_URL="http://api.example.invalid/v1" pnpm build >/dev/null 2>&1; then
+            echo "Expected STATIC_EXPORT=1 to fail with http:// NEXT_PUBLIC_API_URL" >&2
+            exit 1
+          fi
+          STATIC_EXPORT=1 \
+            NEXT_PUBLIC_API_URL="https://api-staging.example.test/v1" \
+            NEXT_PUBLIC_GOOGLE_CLIENT_ID="ci-fake-google-client-id.apps.googleusercontent.com" \
+            NEXT_PUBLIC_ENABLE_EMAIL_AUTH="false" \
+            pnpm build
+          grep -q "connect-src 'self' https://api-staging.example.test" out/_headers
+          if grep -q "unsafe-eval" out/_headers; then
+            echo "Unexpected unsafe-eval in generated out/_headers" >&2
+            exit 1
+          fi
+          test -f out/login.html && test -f out/today.html && test -f out/progress.html && test -f out/404.html && test -f out/_redirects
+
+      - name: Start PostgreSQL via Docker Compose
+        run: |
+          docker compose up -d --wait postgres
+          docker compose ps
+
+      - name: Generate runtime JWT_SECRET
+        run: |
+          secret=$(openssl rand -hex 32)
+          echo "::add-mask::$secret"
+          echo "JWT_SECRET=$secret" >> "$GITHUB_ENV"
+
+      - name: Build API offline and static export pointed at local test API
+        run: |
+          (cd api && SQLX_OFFLINE=true cargo build)
+          (cd web && \
+            STATIC_EXPORT=1 \
+            STATIC_EXPORT_LOCAL_TEST_API=1 \
+            NEXT_PUBLIC_API_URL="http://localhost:8080/v1" \
+            NEXT_PUBLIC_GOOGLE_CLIENT_ID="ci-fake-google-client-id.apps.googleusercontent.com" \
+            NEXT_PUBLIC_ENABLE_EMAIL_AUTH="true" \
+            pnpm build)
+
+      - name: Install Playwright Chromium browser and OS dependencies
+        working-directory: web
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run Playwright CSP spec against static export host
+        run: |
+          rm -f "$MAIL_OUTBOX_PATH"
+          ./api/target/debug/api > /tmp/ci-static-api.log 2>&1 &
+          API_PID=$!
+          node web/scripts/serve-static.mjs --dir web/out --port 3000 --host 127.0.0.1 > /tmp/ci-static-web.log 2>&1 &
+          WEB_PID=$!
+          cleanup() {
+            kill "$API_PID" "$WEB_PID" 2>/dev/null || true
+            wait "$API_PID" "$WEB_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8080/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8080/health
+
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3000/login >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -sf -o /dev/null http://127.0.0.1:3000/login
+
+          pnpm --dir web exec playwright test --project=chromium e2e/csp.spec.ts
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-static-export-report
+          path: |
+            web/playwright-report
+            web/test-results
+          retention-days: 7
 
   audit:
     name: audit
