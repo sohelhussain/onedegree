@@ -153,4 +153,43 @@ DOCKEREOF
   PASS=$((PASS + 1))
 fi
 
+# fly-secrets-from-file.sh dry-run checks (never prints values, filters NEXT_PUBLIC_*, rejects invalid env)
+FLY_IMPORT="$ROOT_DIR/scripts/fly-secrets-from-file.sh"
+if fly_ok_out="$("$FLY_IMPORT" --dry-run "$TMP_DIR/valid_base.env" onedegree-api-staging 2>&1)"; then
+  if printf '%s' "$fly_ok_out" | grep -qF "supersecretdbpass"; then
+    echo "FAIL [fly_secrets_dry_run]: leaked DATABASE_URL value" >&2; exit 1
+  fi
+  if printf '%s' "$fly_ok_out" | grep -qF "a-strong-unique-staging-signing-key"; then
+    echo "FAIL [fly_secrets_dry_run]: leaked JWT_SECRET value" >&2; exit 1
+  fi
+  if printf '%s' "$fly_ok_out" | grep -q "NEXT_PUBLIC_"; then
+    echo "FAIL [fly_secrets_dry_run]: should filter out NEXT_PUBLIC_* build-time vars" >&2; exit 1
+  fi
+  if ! printf '%s' "$fly_ok_out" | grep -q "JWT_SECRET"; then
+    echo "FAIL [fly_secrets_dry_run]: missing JWT_SECRET key name" >&2; exit 1
+  fi
+  echo "PASS [fly_secrets_dry_run]: validated, filtered NEXT_PUBLIC_*, leaked zero values"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL [fly_secrets_dry_run]: expected success, got: $fly_ok_out" >&2; exit 1
+fi
+
+if fly_bad_out="$("$FLY_IMPORT" --dry-run "$TMP_DIR/short_jwt.env" onedegree-api-staging 2>&1)"; then
+  echo "FAIL [fly_secrets_rejects_invalid]: expected failure for short JWT_SECRET" >&2; exit 1
+else
+  if printf '%s' "$fly_bad_out" | grep -qF "too-short-secret-value-xyz"; then
+    echo "FAIL [fly_secrets_rejects_invalid]: leaked JWT_SECRET value" >&2; exit 1
+  fi
+  echo "PASS [fly_secrets_rejects_invalid]: aborted before import without leaking value"
+  PASS=$((PASS + 1))
+fi
+
+# Verify tracked file guard refuses a non-ignored file inside the repo
+if fly_tracked_out="$("$FLY_IMPORT" --dry-run "$ROOT_DIR/api/.env.example" onedegree-api-staging 2>&1)"; then
+  echo "FAIL [fly_secrets_rejects_tracked]: expected failure on tracked file" >&2; exit 1
+else
+  echo "PASS [fly_secrets_rejects_tracked]: refused tracked file inside git repo"
+  PASS=$((PASS + 1))
+fi
+
 echo "OK: $PASS deploy script & dockerignore check(s) passed"

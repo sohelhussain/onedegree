@@ -147,3 +147,85 @@ async fn test_graceful_shutdown_completes_inflight_request() {
         .unwrap()
         .expect("Server should exit cleanly after in-flight request completes");
 }
+
+#[tokio::test]
+async fn test_health_succeeds_with_database_stopped_and_ready_reports_503() {
+    use api::{
+        AppState, Config, GoogleVerifier, RateLimiter, create_router, mailer::ConsoleMailer,
+    };
+    use axum::{body::Body, http::Request, http::StatusCode};
+    use http_body_util::BodyExt;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let dead_db_url = "postgres://postgres:postgres@127.0.0.1:1/unreachable";
+    let dead_pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_lazy(dead_db_url)
+        .expect("Create lazy pool pointing at closed port");
+
+    let cfg = Config::try_from_lookup(|k| match k {
+        "APP_ENV" => Some("staging".to_string()),
+        "DATABASE_URL" => Some(dead_db_url.to_string()),
+        "CORS_ORIGIN" => Some("https://staging.1degree.fit".to_string()),
+        "WEB_BASE_URL" => Some("https://staging.1degree.fit".to_string()),
+        "MAILER" => Some("resend".to_string()),
+        "RESEND_API_KEY" => Some("re_test_dummy".to_string()),
+        "MAIL_FROM" => Some("noreply@staging.1degree.fit".to_string()),
+        "ADMIN_EMAILS" => Some("".to_string()),
+        "JWT_SECRET" => Some("a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718".to_string()),
+        _ => None,
+    })
+    .expect("Valid staging config");
+
+    let dead_state = Arc::new(AppState {
+        pool: dead_pool,
+        config: cfg.clone(),
+        google_verifier: GoogleVerifier::new("test-client-id".into()),
+        mailer: Arc::new(ConsoleMailer::default()),
+        rate_limiter: RateLimiter::new(),
+    });
+    let dead_app = create_router(dead_state);
+
+    // /health must return 200 without touching the database (never wakes idle Neon computes).
+    let health_resp = dead_app
+        .clone()
+        .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(health_resp.status(), StatusCode::OK);
+    let health_bytes = health_resp.into_body().collect().await.unwrap().to_bytes();
+    let health_json: serde_json::Value = serde_json::from_slice(&health_bytes).unwrap();
+    assert_eq!(health_json["status"], "ok");
+
+    // /ready checks the database and returns 503 cleanly with no connection string leaked.
+    let ready_dead = dead_app
+        .oneshot(Request::get("/ready").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(ready_dead.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let ready_dead_bytes = ready_dead.into_body().collect().await.unwrap().to_bytes();
+    let ready_dead_text = String::from_utf8_lossy(&ready_dead_bytes);
+    assert!(!ready_dead_text.contains("postgres://"));
+    assert!(ready_dead_text.contains("\"database\":\"error\""));
+
+    // /ready returns 200 against the live local database.
+    let live_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&local_test_db_url())
+        .await
+        .expect("Connect live local pool");
+    let live_state = Arc::new(AppState {
+        pool: live_pool.clone(),
+        config: cfg,
+        google_verifier: GoogleVerifier::new("test-client-id".into()),
+        mailer: Arc::new(ConsoleMailer::default()),
+        rate_limiter: RateLimiter::new(),
+    });
+    let ready_live = create_router(live_state)
+        .oneshot(Request::get("/ready").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(ready_live.status(), StatusCode::OK);
+    live_pool.close().await;
+}
