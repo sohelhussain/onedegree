@@ -1,6 +1,6 @@
 # 1degree Deployment & Production Readiness Guide
 
-Host-neutral runbook and checklist for packaging the Axum API (`api/Dockerfile`), deploying staging/production environments, running backup/rollback drills, and preparing the Cloudflare web build + PWA (`#8`).
+Host-neutral runbook and checklist for packaging the Axum API (`api/Dockerfile`), deploying staging/production environments, running backup/rollback drills, and preparing the Cloudflare web build + PWA (`#8`). For Fly.io Singapore (`sin`) + Cloudflare Pages staging steps, see [`docs/STAGING_RUNBOOK.md`](STAGING_RUNBOOK.md) and [`fly.toml`](../fly.toml).
 
 ---
 

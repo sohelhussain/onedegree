@@ -1,0 +1,55 @@
+# Fly.io configuration for the 1degree Axum API (single instance in Singapore).
+# Keep at repository root so `dockerfile = "api/Dockerfile"` uses the repo-root build context and `.dockerignore`.
+# NO SECRETS belong in this file — import secrets via `./scripts/fly-secrets-from-file.sh <env-file> <app-name>`.
+#
+# SINGLE-INSTANCE RULE (mandatory until issue #72 moves RateLimiter to Redis/Postgres):
+#   Keep exactly 1 running Machine (`fly deploy --ha=false` and `fly scale count 1 --region sin`).
+#   Multiple Machines split the in-memory RateLimiter buckets.
+#
+# MEMORY NOTE (checked Dec 2026 at https://fly.io/docs/about/pricing/):
+#   `shared-cpu-1x` + `256mb` is ~$2.19/month continuous (30 days).
+#   If the Rust API OOMs under load or argon2 hashing spikes, scale to `512mb` (~$3.69/month):
+#     `fly scale memory 512 -a <app-name>`
+
+app = "onedegree-api-staging" # Replace or pass `-a onedegree-api-prod` for production.
+primary_region = "sin"        # Singapore
+
+[build]
+  dockerfile = "api/Dockerfile"
+
+# Explicit migration step before updating the running Machine.
+# api/Dockerfile sets ENTRYPOINT ["/usr/local/bin/api"], and Fly always runs ENTRYPOINT with
+# `release_command` replacing CMD — so "migrate" executes `["/usr/local/bin/api", "migrate"]`.
+[deploy]
+  release_command = "migrate"
+
+# Non-secret container plumbing only. Environment-specific values (APP_ENV, DATABASE_URL,
+# CORS_ORIGIN, WEB_BASE_URL, JWT_SECRET, RESEND_API_KEY, etc.) are imported as Fly secrets.
+# Beta DNS uses Cloudflare DNS-only (grey cloud) directly to Fly Proxy, so Fly-Client-IP is
+# authoritative and 1 proxy hop sits in front of the app. If Cloudflare orange-cloud proxy is
+# turned on later, Fly-Client-IP becomes Cloudflare's edge IP; see docs/STAGING_RUNBOOK.md.
+[env]
+  HOST = "0.0.0.0"
+  PORT = "8080"
+  TRUST_PROXY_HEADERS = "true"
+  TRUSTED_PROXY_HOPS = "1"
+  TRUST_CLIENT_IP_HEADER = "fly-client-ip"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  # Use /health ONLY (never /ready) so health checks never query PostgreSQL or wake an idle Neon compute.
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "60s"
+    method = "GET"
+    timeout = "5s"
+    path = "/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
