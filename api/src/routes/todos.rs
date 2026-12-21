@@ -337,6 +337,46 @@ pub async fn update_todo(
 
     let mut tx = state.pool.begin().await?;
 
+    if let Some(new_target_date) = payload.target_date {
+        sqlx::query!(
+            "SELECT id FROM users WHERE id = $1 FOR UPDATE",
+            auth_user.id
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("User not found".into()))?;
+
+        let current_target_date = sqlx::query_scalar!(
+            "SELECT target_date FROM todos WHERE id = $1 AND user_id = $2",
+            todo_id,
+            auth_user.id
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("To-do not found".into()))?;
+
+        if new_target_date != current_target_date {
+            let day_count = sqlx::query_scalar!(
+                r#"
+                SELECT COUNT(*)::bigint as "count!"
+                FROM todos
+                WHERE user_id = $1 AND target_date = $2
+                "#,
+                auth_user.id,
+                new_target_date
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+
+            if day_count >= MAX_TODOS_PER_DAY {
+                return Err(ApiError::LimitReached {
+                    code: "TODO_DAILY_LIMIT_REACHED",
+                    message: format!("You can create up to {MAX_TODOS_PER_DAY} to-dos per day."),
+                });
+            }
+        }
+    }
+
     let updated = sqlx::query_as!(
         TodoItem,
         r#"
@@ -406,7 +446,7 @@ pub async fn complete_todo(
 
     let user_row = sqlx::query!(
         r#"
-        SELECT coin_balance,
+        SELECT coin_balance, timezone_updated_at, last_coin_award_date, last_coin_award_at,
                (now() AT TIME ZONE COALESCE(NULLIF(timezone, ''), 'UTC'))::date as "local_today!"
         FROM users
         WHERE id = $1
@@ -417,6 +457,14 @@ pub async fn complete_todo(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::NotFound("User not found".into()))?;
+
+    let guard = crate::routes::ticks::UserTickGuard {
+        coin_balance: user_row.coin_balance,
+        timezone_updated_at: user_row.timezone_updated_at,
+        last_coin_award_date: user_row.last_coin_award_date,
+        last_coin_award_at: user_row.last_coin_award_at,
+        local_today: user_row.local_today,
+    };
 
     let todo = sqlx::query_as!(
         TodoItem,
@@ -450,7 +498,9 @@ pub async fn complete_todo(
     }
 
     let mut coins_earned = 0;
-    if paid_today_count < TODO_DAILY_PAID_CAP {
+    if paid_today_count < TODO_DAILY_PAID_CAP
+        && crate::routes::ticks::can_earn_today_coins(&guard, user_row.local_today)
+    {
         let tx_inserted = sqlx::query_scalar!(
             r#"
             INSERT INTO coin_transactions (user_id, amount, ref_type, ref_id, award_date, description)
@@ -474,11 +524,14 @@ pub async fn complete_todo(
                 r#"
                 UPDATE users
                 SET coin_balance = coin_balance + $1,
+                    last_coin_award_date = GREATEST(COALESCE(last_coin_award_date, $2), $2),
+                    last_coin_award_at = now(),
                     updated_at = now()
-                WHERE id = $2
+                WHERE id = $3
                 RETURNING coin_balance
                 "#,
                 coins_earned,
+                user_row.local_today,
                 auth_user.id
             )
             .fetch_one(&mut *tx)
