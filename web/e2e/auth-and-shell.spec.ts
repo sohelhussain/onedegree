@@ -1173,7 +1173,7 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
   test("rapid failed logins hit rate limit and UI shows friendly message", async ({
     browser,
   }) => {
-    test.setTimeout(95_000);
+    test.setTimeout(160_000);
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
     });
@@ -1200,12 +1200,22 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     expect(sawRateLimitMessage).toBe(true);
     await page.screenshot({ path: "/tmp/pw-ratelimit.png", fullPage: true });
 
-    // Wait out the 60s IP login window so subsequent suites recover cleanly
+    // Wait out the 60s IP login window: the locked email stays blocked by the 15m per-email
+    // limit, while a different email recovers cleanly.
     await page.waitForTimeout(61_000);
     await fillField(page.getByLabel("Email"), rateEmail);
     await fillField(page.getByLabel("Password"), "WrongPassword1!");
     await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByTestId("login-error")).toContainText("Too many requests");
+
+    const recoveryEmail = makeSyntheticEmail("ratelimit-recovery");
+    await fillField(page.getByLabel("Email"), recoveryEmail);
+    await fillField(page.getByLabel("Password"), "WrongPassword1!");
+    await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByTestId("login-error")).toContainText("Invalid email or password");
+
+    // Let the 60s IP login window clear so subsequent specs start with a fresh 0/10 bucket.
+    await page.waitForTimeout(61_000);
 
     await context.close();
   });

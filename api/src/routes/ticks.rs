@@ -18,6 +18,7 @@ use crate::{
 
 const MAX_EDIT_BACKDAYS: i64 = 7;
 const MAX_LIST_RANGE_DAYS: i64 = 365;
+const MAX_TICK_NOTES_CHARS: usize = 500;
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct ListTicksQuery {
@@ -36,15 +37,15 @@ pub struct LedgerQuery {
     pub offset: Option<i64>,
 }
 
-struct UserTickGuard {
-    coin_balance: i32,
-    timezone_updated_at: Option<DateTime<Utc>>,
-    last_coin_award_date: Option<NaiveDate>,
-    last_coin_award_at: Option<DateTime<Utc>>,
-    local_today: NaiveDate,
+pub(crate) struct UserTickGuard {
+    pub(crate) coin_balance: i32,
+    pub(crate) timezone_updated_at: Option<DateTime<Utc>>,
+    pub(crate) last_coin_award_date: Option<NaiveDate>,
+    pub(crate) last_coin_award_at: Option<DateTime<Utc>>,
+    pub(crate) local_today: NaiveDate,
 }
 
-fn can_earn_today_coins(guard: &UserTickGuard, target_date: NaiveDate) -> bool {
+pub(crate) fn can_earn_today_coins(guard: &UserTickGuard, target_date: NaiveDate) -> bool {
     if target_date != guard.local_today {
         return false;
     }
@@ -180,6 +181,14 @@ pub async fn upsert_tick(
     Path(action_id): Path<Uuid>,
     Json(payload): Json<UpsertTickRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    if let Some(ref notes) = payload.notes
+        && (notes.len() > MAX_TICK_NOTES_CHARS * 4 || notes.chars().count() > MAX_TICK_NOTES_CHARS)
+    {
+        return Err(ApiError::BadRequest(format!(
+            "Notes must be {MAX_TICK_NOTES_CHARS} characters or fewer"
+        )));
+    }
+
     let mut tx = state.pool.begin().await?;
 
     let guard_row = sqlx::query!(

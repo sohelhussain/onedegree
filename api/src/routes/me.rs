@@ -42,6 +42,57 @@ pub async fn get_me(
     Ok(Json(UserResponse::from(user)))
 }
 
+const MAX_PROFILE_NAME_CHARS: usize = 100;
+const MAX_AVATAR_URL_CHARS: usize = 2048;
+
+fn validate_profile_full_name(raw: Option<String>) -> Result<Option<String>, ApiError> {
+    let Some(name) = raw else {
+        return Ok(None);
+    };
+    if name.chars().any(|c| c.is_control()) {
+        return Err(ApiError::BadRequest(
+            "Name contains invalid control characters".into(),
+        ));
+    }
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_PROFILE_NAME_CHARS * 4 {
+        return Err(ApiError::BadRequest(format!(
+            "Name must be between 1 and {MAX_PROFILE_NAME_CHARS} characters long"
+        )));
+    }
+    if trimmed.chars().count() > MAX_PROFILE_NAME_CHARS {
+        return Err(ApiError::BadRequest(format!(
+            "Name must be between 1 and {MAX_PROFILE_NAME_CHARS} characters long"
+        )));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn validate_avatar_url(raw: Option<String>) -> Result<Option<String>, ApiError> {
+    let Some(url_str) = raw else {
+        return Ok(None);
+    };
+    if url_str.chars().any(|c| c.is_control()) {
+        return Err(ApiError::BadRequest(
+            "Avatar URL contains invalid control characters".into(),
+        ));
+    }
+    let trimmed = url_str.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_AVATAR_URL_CHARS {
+        return Err(ApiError::BadRequest(format!(
+            "Avatar URL must be a valid https URL up to {MAX_AVATAR_URL_CHARS} characters"
+        )));
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| ApiError::BadRequest("Avatar URL must be a valid https URL".into()))?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return Err(ApiError::BadRequest(
+            "Avatar URL must use the https scheme".into(),
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 #[utoipa::path(
     patch,
     path = "/v1/me",
@@ -60,6 +111,9 @@ pub async fn update_me(
     auth_user: AuthUser,
     Json(payload): Json<UpdateUserRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let full_name = validate_profile_full_name(payload.full_name)?;
+    let avatar_url = validate_avatar_url(payload.avatar_url)?;
+
     if let Some(ref tz) = payload.timezone {
         let valid_tz = sqlx::query_scalar!(
             r#"SELECT EXISTS(SELECT 1 FROM pg_timezone_names WHERE name = $1) as "exists!""#,
@@ -92,8 +146,8 @@ pub async fn update_me(
                   created_at, updated_at
         "#,
         payload.timezone,
-        payload.full_name,
-        payload.avatar_url,
+        full_name,
+        avatar_url,
         auth_user.id
     )
     .fetch_optional(&state.pool)

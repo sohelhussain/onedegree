@@ -556,3 +556,176 @@ async fn test_get_todos_far_future_does_not_materialize_unbounded_rows() {
 
     cleanup_users(&state.pool, &[user.id]).await;
 }
+
+#[tokio::test]
+async fn test_update_todo_target_date_enforces_daily_cap() {
+    let (app, state) = setup_test_app().await;
+    let (user, token) = create_test_user(&state).await;
+
+    let day_a = "2026-12-20";
+    let day_b = "2026-12-21";
+
+    let res_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/todos")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "title": "From A", "target_date": day_a }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_a.status(), StatusCode::CREATED);
+    let todo_a_id = json_body(res_a).await["id"].as_str().unwrap().to_string();
+
+    for i in 1..=100 {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/todos")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "title": format!("B{i}"), "target_date": day_b }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+    }
+
+    let res_move = app
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/v1/todos/{todo_a_id}"))
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "target_date": day_b }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_move.status(), StatusCode::FORBIDDEN);
+    let body = json_body(res_move).await;
+    assert_eq!(body["error"]["code"], "TODO_DAILY_LIMIT_REACHED");
+
+    cleanup_users(&state.pool, &[user.id]).await;
+}
+
+#[tokio::test]
+async fn test_complete_todo_uses_timezone_change_guard() {
+    let (app, state) = setup_test_app().await;
+    let (user, token) = create_test_user(&state).await;
+
+    // Set initial timezone behind UTC
+    let res_tz1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/me")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "timezone": "Etc/GMT+12" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_tz1.status(), StatusCode::OK);
+
+    // Exhaust 3 paid to-dos in Etc/GMT+12
+    for i in 1..=3 {
+        let create = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/todos")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "title": format!("T1-{i}") }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let tid = json_body(create).await["id"].as_str().unwrap().to_string();
+        let complete = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/todos/{tid}/complete"))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(complete.status(), StatusCode::OK);
+    }
+
+    // Jump timezone forward to Pacific/Kiritimati (+14h)
+    let res_tz2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/me")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "timezone": "Pacific/Kiritimati" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_tz2.status(), StatusCode::OK);
+
+    // 4th completion must earn 0 coins because of the timezone-change guard
+    let create4 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/todos")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "title": "Jump bonus" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let tid4 = json_body(create4).await["id"].as_str().unwrap().to_string();
+    let complete4 = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/todos/{tid4}/complete"))
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(complete4.status(), StatusCode::OK);
+    let body4 = json_body(complete4).await;
+    assert_eq!(
+        body4["todo"]["coins_earned"], 0,
+        "timezone jump must not award extra to-do coins"
+    );
+    assert_eq!(body4["coin_balance"], 15);
+
+    cleanup_users(&state.pool, &[user.id]).await;
+}

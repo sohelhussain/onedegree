@@ -105,8 +105,13 @@ fn get_client_ip(
         return ip.to_string();
     }
 
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        let entries: Vec<&str> = xff.split(',').map(str::trim).collect();
+    let mut entries: Vec<&str> = Vec::new();
+    for val in headers.get_all("x-forwarded-for") {
+        if let Ok(xff) = val.to_str() {
+            entries.extend(xff.split(',').map(str::trim).filter(|s| !s.is_empty()));
+        }
+    }
+    if !entries.is_empty() {
         let hops = config.trusted_proxy_hops.max(1);
         if entries.len() >= hops {
             let trusted_suffix = &entries[entries.len() - hops..];
@@ -778,6 +783,14 @@ pub async fn login(
         return Err(ApiError::Unauthorized("Invalid email or password".into()));
     }
     let email = payload.email.trim().to_lowercase();
+    state
+        .rate_limiter
+        .check(
+            &format!("login:email:{}", email),
+            10,
+            std::time::Duration::from_secs(900),
+        )
+        .await?;
 
     // 2. Query user by lowercase email
     let user = sqlx::query_as!(
@@ -1169,6 +1182,33 @@ pub async fn forgot_password(
         )
         .await?;
 
+    let generic_response = Json(serde_json::json!({
+        "message": "If this email is registered, password reset instructions have been sent."
+    }));
+
+    // Per-email 60s cooldown and 5/24h cap (same generic 200 when suppressed).
+    let cooldown_ok = state
+        .rate_limiter
+        .check(
+            &format!("forgot_password:cooldown:{}", email),
+            1,
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .is_ok();
+    let daily_ok = state
+        .rate_limiter
+        .check(
+            &format!("forgot_password:day:{}", email),
+            5,
+            std::time::Duration::from_secs(86_400),
+        )
+        .await
+        .is_ok();
+    if !cooldown_ok || !daily_ok {
+        return Ok(generic_response);
+    }
+
     let user = sqlx::query!(
         "SELECT id, password_hash FROM users WHERE LOWER(email) = $1",
         email
@@ -1179,11 +1219,29 @@ pub async fn forgot_password(
     if let Some(u) = user
         && u.password_hash.is_some()
     {
+        let mut tx = state.pool.begin().await?;
+        let recent = sqlx::query!(
+            r#"
+            SELECT
+                COUNT(*) FILTER (WHERE created_at > now() - interval '24 hours')::bigint as "day_count!",
+                EXISTS(SELECT 1 FROM password_reset_tokens WHERE user_id = $1 AND created_at > now() - interval '60 seconds') as "in_cooldown!"
+            FROM password_reset_tokens
+            WHERE user_id = $1
+            "#,
+            u.id
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+
+        if recent.in_cooldown || recent.day_count >= 5 {
+            let _ = tx.rollback().await;
+            return Ok(generic_response);
+        }
+
         let raw_token = jwt::generate_refresh_token();
         let token_hash = jwt::hash_refresh_token(&raw_token);
         let expires_at = Utc::now() + Duration::hours(1); // 1 hour expiry for reset
 
-        let mut tx = state.pool.begin().await?;
         let _ = sqlx::query!(
                 "UPDATE password_reset_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL",
                 u.id
@@ -1214,9 +1272,7 @@ pub async fn forgot_password(
         }
     }
 
-    Ok(Json(serde_json::json!({
-        "message": "If this email is registered, password reset instructions have been sent."
-    })))
+    Ok(generic_response)
 }
 
 #[utoipa::path(
@@ -1493,10 +1549,21 @@ pub async fn refresh_token(
 )]
 pub async fn logout(
     Extension(state): Extension<Arc<AppState>>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     body: Option<Json<RefreshRequest>>,
 ) -> Result<impl IntoResponse, ApiError> {
     verify_csrf_origin(&headers, &state.config.cors_origin)?;
+
+    let ip = get_client_ip(&headers, connect_info, &state.config);
+    state
+        .rate_limiter
+        .check(
+            &format!("logout:{}", ip),
+            60,
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
 
     let req_body = body.map(|b| b.0).unwrap_or_default();
     if let Some(raw_token) = extract_refresh_token(&headers, &req_body) {

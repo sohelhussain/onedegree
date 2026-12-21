@@ -1442,21 +1442,45 @@ async fn test_expired_tokens_rejected_and_reset_revokes_sessions() {
         .unwrap()
         .to_string();
 
-    // Trigger forgot password twice -> old reset token invalidated, new reset token works
-    for _ in 0..2 {
-        let fp = Request::builder()
-            .method("POST")
-            .uri("/v1/auth/forgot-password")
-            .header(CONTENT_TYPE, "application/json")
-            .body(Body::from(
-                serde_json::to_vec(&json!({ "email": email })).unwrap(),
-            ))
-            .unwrap();
-        assert_eq!(
-            app.clone().oneshot(fp).await.unwrap().status(),
-            StatusCode::OK
-        );
-    }
+    // Trigger forgot password twice (simulating >60s elapsed between requests) -> old reset token invalidated, new works
+    let fp1 = Request::builder()
+        .method("POST")
+        .uri("/v1/auth/forgot-password")
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({ "email": email })).unwrap(),
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(fp1).await.unwrap().status(),
+        StatusCode::OK
+    );
+    sqlx::query!(
+        "UPDATE password_reset_tokens SET created_at = now() - interval '2 minutes' WHERE user_id = (SELECT id FROM users WHERE LOWER(email) = $1)",
+        email.to_lowercase()
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    let app_after_cooldown = create_router(Arc::new(AppState {
+        pool: state.pool.clone(),
+        config: state.config.clone(),
+        google_verifier: state.google_verifier.clone(),
+        mailer: state.mailer.clone(),
+        rate_limiter: RateLimiter::new(),
+    }));
+    let fp2 = Request::builder()
+        .method("POST")
+        .uri("/v1/auth/forgot-password")
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({ "email": email })).unwrap(),
+        ))
+        .unwrap();
+    assert_eq!(
+        app_after_cooldown.oneshot(fp2).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     let resets = mailer.sent_reset.lock().await;
     let reset_old = resets[0].1.clone();
@@ -3447,7 +3471,7 @@ async fn test_trusted_proxy_uses_rightmost_xff_ip_and_ignores_spoofed_leftmost()
                 .header("x-forwarded-for", "198.51.100.99")
                 .body(Body::from(
                     serde_json::to_vec(
-                        &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
+                        &json!({ "email": "other_ip_user@example.test", "password": "BadPassword1!" }),
                     )
                     .unwrap(),
                 ))
@@ -3607,7 +3631,7 @@ async fn test_trusted_proxy_hops_ipv6_invalid_short_chain_and_client_ip_header()
                 .header("x-forwarded-for", "2001:db8::42, 172.16.0.5")
                 .body(Body::from(
                     serde_json::to_vec(
-                        &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
+                        &json!({ "email": "cf_header_user@example.test", "password": "BadPassword1!" }),
                     )
                     .unwrap(),
                 ))
@@ -3619,7 +3643,7 @@ async fn test_trusted_proxy_hops_ipv6_invalid_short_chain_and_client_ip_header()
 
     // Invalid entry in trusted suffix or fewer entries than hops falls back to peer IP (127.0.0.1).
     // Saturate peer IP via short XFF chains (1 entry < 2 hops), then confirm invalid suffix hits same peer bucket!
-    for _ in 0..10 {
+    for i in 0..10 {
         let short_res = hop2_app
             .clone()
             .oneshot(
@@ -3630,7 +3654,7 @@ async fn test_trusted_proxy_hops_ipv6_invalid_short_chain_and_client_ip_header()
                     .header("x-forwarded-for", "192.0.2.88")
                     .body(Body::from(
                         serde_json::to_vec(
-                            &json!({ "email": "nobody@example.test", "password": "BadPassword1!" }),
+                            &json!({ "email": format!("short_chain_{i}@example.test"), "password": "BadPassword1!" }),
                         )
                         .unwrap(),
                     ))
@@ -4007,4 +4031,370 @@ async fn test_refresh_and_reset_password_race_leaves_no_valid_refresh_token() {
         .execute(&state.pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn test_forgot_password_60s_cooldown_and_5_per_24h_cap() {
+    #[derive(Clone, Default)]
+    struct CountingMailer(Arc<std::sync::atomic::AtomicUsize>);
+    #[async_trait::async_trait]
+    impl Mailer for CountingMailer {
+        async fn send_verification_email(&self, _to: &str, _token: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn send_password_reset_email(&self, _to: &str, _token: &str) -> Result<(), String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        async fn send_existing_account_notice(&self, _to: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (app, state) = setup_test_app_with_mailer(Arc::new(CountingMailer(counter.clone()))).await;
+    let email = format!("fp_cap_{}@example.test", Uuid::new_v4());
+    let pwd_hash = api::auth::password::hash_password("ValidPass1!").unwrap();
+    let user_id = sqlx::query_scalar!(
+        "INSERT INTO users (email, password_hash, full_name, timezone, role, email_verified_at) VALUES ($1, $2, 'FP User', 'UTC', 'user', now()) RETURNING id",
+        email,
+        pwd_hash
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+
+    // Two immediate requests: second must hit 60s cooldown and return same generic 200 without sending.
+    for _ in 0..2 {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/forgot-password")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({ "email": email })).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    assert_eq!(
+        counter.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "60s cooldown must suppress second reset email"
+    );
+
+    // Seed 5 recent reset tokens in the last 24h (older than 60s) to verify DB-backed 5/24h cap survives in-memory reset.
+    for i in 0..5 {
+        sqlx::query!(
+            "INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, created_at) VALUES ($1, $2, now() + interval '1 hour', now() - make_interval(mins => $3))",
+            user_id,
+            format!("hash-{}-{}", Uuid::new_v4(), i),
+            10 + i
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+    // Fresh state (simulates restart clearing in-memory limiter).
+    let (app2, _state2) =
+        setup_test_app_with_mailer(Arc::new(CountingMailer(counter.clone()))).await;
+    let res = app2
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/forgot-password")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "email": email })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        counter.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "5/24h DB-backed cap must suppress 6th reset email after restart"
+    );
+
+    sqlx::query!("DELETE FROM users WHERE id = $1", user_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn test_patch_me_validates_full_name_and_avatar_url() {
+    let (app, state) = setup_test_app().await;
+    let user = create_test_user(&state).await;
+    let token = jwt::create_access_token(user.id, state.config.jwt_secret.as_bytes(), 900).unwrap();
+
+    for bad_name in [
+        "".to_string(),
+        "   ".to_string(),
+        "Bad\nName".to_string(),
+        "a".repeat(101),
+        "a".repeat(300),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/v1/me")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({ "full_name": bad_name })).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::BAD_REQUEST,
+            "expected 400 for invalid full_name len={}",
+            bad_name.len()
+        );
+    }
+
+    for bad_avatar in [
+        "javascript:alert(1)".to_string(),
+        "http://example.com/a.png".to_string(),
+        "data:image/png;base64,abc".to_string(),
+        format!("https://example.com/{}.png", "a".repeat(2040)),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/v1/me")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({ "avatar_url": bad_avatar })).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::BAD_REQUEST,
+            "expected 400 for invalid avatar_url"
+        );
+    }
+
+    let ok_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/me")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "full_name": "  Valid Pilot  ",
+                        "avatar_url": "https://example.com/ok.png"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_res.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&ok_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["full_name"], "Valid Pilot");
+    assert_eq!(body["avatar_url"], "https://example.com/ok.png");
+
+    sqlx::query!("DELETE FROM users WHERE id = $1", user.id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn test_logout_is_rate_limited_per_ip() {
+    let (app, _state) = setup_test_app().await;
+    let mut got_429 = false;
+    for _ in 0..65 {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/logout")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        if res.status() == StatusCode::TOO_MANY_REQUESTS {
+            got_429 = true;
+            break;
+        }
+    }
+    assert!(got_429, "POST /v1/auth/logout must be rate-limited per IP");
+}
+
+#[tokio::test]
+async fn test_login_per_email_rate_limit_generic_across_ips() {
+    dotenvy::dotenv().ok();
+    let db_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/onedegree".to_string());
+    let config = Config::try_from_lookup(|k| match k {
+        "APP_ENV" => Some("test".to_string()),
+        "DATABASE_URL" => Some(db_url.clone()),
+        "CORS_ORIGIN" => Some("http://localhost:3000".to_string()),
+        "MAILER" => Some("console".to_string()),
+        "TRUST_PROXY_HEADERS" => Some("true".to_string()),
+        "TRUSTED_PROXY_HOPS" => Some("1".to_string()),
+        _ => std::env::var(k).ok(),
+    })
+    .unwrap();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await
+        .unwrap();
+    let state = Arc::new(AppState {
+        pool,
+        config: config.clone(),
+        google_verifier: GoogleVerifier::with_jwks_url(config.google_client_id, None),
+        mailer: Arc::new(ConsoleMailer::default()),
+        rate_limiter: RateLimiter::new(),
+    });
+    let app = create_router(state);
+
+    let target = format!("per_email_{}@example.test", Uuid::new_v4());
+    for i in 0..10 {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/login")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("x-forwarded-for", format!("198.51.100.{}", i + 1))
+                    .body(Body::from(
+                        serde_json::to_vec(
+                            &json!({ "email": target, "password": "BadPassword1!" }),
+                        )
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+    let blocked = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", "198.51.100.99")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "email": target, "password": "BadPassword1!" }))
+                        .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn test_trusted_proxy_reads_all_xff_header_lines() {
+    dotenvy::dotenv().ok();
+    let db_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:5432/onedegree".to_string());
+    let config = Config::try_from_lookup(|k| match k {
+        "APP_ENV" => Some("test".to_string()),
+        "DATABASE_URL" => Some(db_url.clone()),
+        "CORS_ORIGIN" => Some("http://localhost:3000".to_string()),
+        "MAILER" => Some("console".to_string()),
+        "TRUST_PROXY_HEADERS" => Some("true".to_string()),
+        "TRUSTED_PROXY_HOPS" => Some("1".to_string()),
+        _ => std::env::var(k).ok(),
+    })
+    .unwrap();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await
+        .unwrap();
+    let state = Arc::new(AppState {
+        pool,
+        config: config.clone(),
+        google_verifier: GoogleVerifier::with_jwks_url(config.google_client_id, None),
+        mailer: Arc::new(ConsoleMailer::default()),
+        rate_limiter: RateLimiter::new(),
+    });
+    let app = create_router(state);
+
+    // Rotating spoofed first XFF header line while proxy appends real IP as second header line
+    // must still share the same rate-limit bucket (real IP = 203.0.113.55).
+    for i in 0..10 {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/login")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("x-forwarded-for", format!("192.0.2.{}", i + 1))
+                    .header("x-forwarded-for", "203.0.113.55")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "email": format!("multi_xff_{i}@example.test"),
+                            "password": "BadPassword1!"
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let blocked = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", "192.0.2.250")
+                .header("x-forwarded-for", "203.0.113.55")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": "multi_xff_final@example.test",
+                        "password": "BadPassword1!"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        blocked.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "multi-line X-Forwarded-For must use appended proxy line, not spoofed first line"
+    );
 }

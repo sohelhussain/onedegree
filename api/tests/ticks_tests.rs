@@ -442,3 +442,47 @@ async fn test_cors_preflight_allows_put_for_ticks() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_upsert_tick_bounds_notes_to_500_chars() {
+    let (app, state) = setup_test_app().await;
+    let (user, token) = create_test_user_with_tz(&state, "UTC").await;
+    let action_id = create_test_action(&state, user.id, 10).await;
+
+    let too_long = "n".repeat(501);
+    let res_bad = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/v1/actions/{action_id}/tick"))
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "status": "done", "notes": too_long }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_bad.status(), StatusCode::BAD_REQUEST);
+
+    let exact_ok = "n".repeat(500);
+    let res_ok = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/v1/actions/{action_id}/tick"))
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "status": "done", "notes": exact_ok }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_ok.status(), StatusCode::OK);
+
+    cleanup_users(&state.pool, &[user.id]).await;
+}

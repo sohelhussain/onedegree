@@ -436,3 +436,30 @@ async fn test_free_limits_enforced_and_premium_admin_unlimited() {
 
     cleanup_users(&state.pool, &[free_user.id, prem_user.id, admin_user.id]).await;
 }
+
+#[tokio::test]
+async fn test_create_goal_caps_actions_at_100_even_for_premium() {
+    let (app, state) = setup_test_app().await;
+    let (prem_user, token) = create_test_user(&state, UserRole::User, true).await;
+
+    let actions: Vec<Value> = (0..101)
+        .map(|i| json!({ "title": format!("A{i}"), "duration_minutes": 10 }))
+        .collect();
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/goals")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "title": "Too many actions", "actions": actions }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    cleanup_users(&state.pool, &[prem_user.id]).await;
+}
