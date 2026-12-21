@@ -1200,9 +1200,16 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     expect(sawRateLimitMessage).toBe(true);
     await page.screenshot({ path: "/tmp/pw-ratelimit.png", fullPage: true });
 
-    // Wait out the 60s IP login window so subsequent suites recover cleanly
+    // Wait out the 60s IP login window: the locked email stays blocked by the 15m per-email
+    // limit, while a different email recovers cleanly.
     await page.waitForTimeout(61_000);
     await fillField(page.getByLabel("Email"), rateEmail);
+    await fillField(page.getByLabel("Password"), "WrongPassword1!");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByTestId("login-error")).toContainText("Too many requests");
+
+    const recoveryEmail = makeSyntheticEmail("ratelimit-recovery");
+    await fillField(page.getByLabel("Email"), recoveryEmail);
     await fillField(page.getByLabel("Password"), "WrongPassword1!");
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByTestId("login-error")).toContainText("Invalid email or password");
