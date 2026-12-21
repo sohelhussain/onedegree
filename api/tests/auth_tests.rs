@@ -3072,7 +3072,8 @@ async fn test_google_auth_rejects_unverified_existing_and_mismatched_sub_with_ge
         serde_json::from_slice(&res_other.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(err_other["error"]["message"], err_unv["error"]["message"]);
 
-    // 3. Unverified new Google email matching ADMIN_EMAILS never receives admin role
+    // 3. Unverified new Google email matching ADMIN_EMAILS is rejected with the same generic 403
+    // and never creates a user or receives admin role.
     let unv_new_tok = encode(
         &header,
         &GoogleIdTokenPayload {
@@ -3080,7 +3081,7 @@ async fn test_google_auth_rejects_unverified_existing_and_mismatched_sub_with_ge
             aud: client_id,
             sub: format!("sub_unv_new_{}", Uuid::new_v4()),
             exp: now_ts + 300,
-            email: Some(unverified_new_admin_email),
+            email: Some(unverified_new_admin_email.clone()),
             email_verified: Some(false),
             name: None,
             picture: None,
@@ -3101,16 +3102,24 @@ async fn test_google_auth_rejects_unverified_existing_and_mismatched_sub_with_ge
         )
         .await
         .unwrap();
-    assert_eq!(res_unv_new.status(), StatusCode::OK);
-    let body_unv_new: Value =
+    assert_eq!(res_unv_new.status(), StatusCode::FORBIDDEN);
+    let err_unv_new: Value =
         serde_json::from_slice(&res_unv_new.into_body().collect().await.unwrap().to_bytes())
             .unwrap();
-    assert_eq!(body_unv_new["user"]["role"], "user");
-    let created_new_uid = Uuid::parse_str(body_unv_new["user"]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(err_unv_new["error"]["message"], err_unv["error"]["message"]);
+    let unv_new_count: i64 = sqlx::query_scalar!(
+        "SELECT COUNT(*)::BIGINT FROM users WHERE LOWER(email) = $1",
+        unverified_new_admin_email.to_lowercase()
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .unwrap_or(0);
+    assert_eq!(unv_new_count, 0);
 
     sqlx::query!(
         "DELETE FROM users WHERE id = ANY($1)",
-        &[unlinked_uid, linked_uid, created_new_uid]
+        &[unlinked_uid, linked_uid]
     )
     .execute(&pool)
     .await
@@ -3672,4 +3681,330 @@ async fn test_global_body_limit_rejects_oversized_payload() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn test_unknown_kid_throttles_jwks_refresh_to_at_most_one_fetch() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fetch_count = Arc::new(AtomicUsize::new(0));
+    let count_clone = fetch_count.clone();
+    let jwks_app = Router::new().route(
+        "/certs",
+        get(move || {
+            let c = count_clone.clone();
+            async move {
+                c.fetch_add(1, Ordering::SeqCst);
+                Json(json!({ "keys": [] }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, jwks_app).await.unwrap();
+    });
+
+    let verifier = GoogleVerifier::with_jwks_url(
+        "test-client-id".to_string(),
+        Some(format!("http://{addr}/certs")),
+    );
+    let key = EncodingKey::from_secret(b"not-a-google-rsa-key");
+
+    for i in 0..100 {
+        let mut header = Header::new(Algorithm::HS256);
+        header.kid = Some(format!("forged-kid-{i}"));
+        let claims = GoogleIdTokenPayload {
+            iss: "https://accounts.google.com".into(),
+            aud: "test-client-id".into(),
+            sub: format!("sub-{i}"),
+            exp: (Utc::now() + Duration::minutes(10)).timestamp() as usize,
+            email: Some(format!("forged_{i}@example.test")),
+            email_verified: Some(true),
+            name: None,
+            picture: None,
+        };
+        let token = encode(&header, &claims, &key).unwrap();
+        let res = verifier.verify(&token).await;
+        assert!(res.is_err());
+    }
+
+    server.abort();
+    assert!(
+        fetch_count.load(Ordering::SeqCst) <= 1,
+        "expected at most 1 JWKS fetch for 100 unknown kids, got {}",
+        fetch_count.load(Ordering::SeqCst)
+    );
+}
+
+#[tokio::test]
+async fn test_jwks_non_2xx_failure_is_cached_briefly() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fetch_count = Arc::new(AtomicUsize::new(0));
+    let count_clone = fetch_count.clone();
+    let jwks_app = Router::new().route(
+        "/certs",
+        get(move || {
+            let c = count_clone.clone();
+            async move {
+                c.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::INTERNAL_SERVER_ERROR, "upstream error")
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, jwks_app).await.unwrap();
+    });
+
+    let verifier = GoogleVerifier::with_jwks_url(
+        "test-client-id".to_string(),
+        Some(format!("http://{addr}/certs")),
+    );
+    let key = EncodingKey::from_secret(b"not-a-google-rsa-key");
+
+    for i in 0..20 {
+        let mut header = Header::new(Algorithm::HS256);
+        header.kid = Some(format!("err-kid-{i}"));
+        let claims = GoogleIdTokenPayload {
+            iss: "https://accounts.google.com".into(),
+            aud: "test-client-id".into(),
+            sub: format!("err-sub-{i}"),
+            exp: (Utc::now() + Duration::minutes(10)).timestamp() as usize,
+            email: Some(format!("err_{i}@example.test")),
+            email_verified: Some(true),
+            name: None,
+            picture: None,
+        };
+        let token = encode(&header, &claims, &key).unwrap();
+        assert!(verifier.verify(&token).await.is_err());
+    }
+
+    server.abort();
+    assert!(
+        fetch_count.load(Ordering::SeqCst) <= 1,
+        "expected at most 1 JWKS fetch during failure backoff, got {}",
+        fetch_count.load(Ordering::SeqCst)
+    );
+}
+
+#[tokio::test]
+async fn test_google_unverified_email_cannot_create_new_user() {
+    let (app, pool, client_id, enc_key, header, jwks_server) = setup_google_link_harness("").await;
+    let victim_email = format!("squat_{}@example.test", Uuid::new_v4());
+    let claims = GoogleIdTokenPayload {
+        iss: "https://accounts.google.com".into(),
+        aud: client_id,
+        sub: format!("unverified-new-{}", Uuid::new_v4()),
+        exp: (Utc::now() + Duration::minutes(10)).timestamp() as usize,
+        email: Some(victim_email.clone()),
+        email_verified: Some(false),
+        name: Some("Unverified User".into()),
+        picture: None,
+    };
+    let token = encode(&header, &claims, &enc_key).unwrap();
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/google")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "id_token": token })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    jwks_server.abort();
+
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let body: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(
+        body["error"]["message"],
+        "This Google account cannot be used to sign in."
+    );
+    let count = sqlx::query_scalar!(
+        "SELECT COUNT(*)::bigint FROM users WHERE LOWER(email) = $1",
+        victim_email.to_lowercase()
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .unwrap_or(0);
+    assert_eq!(count, 0, "unverified Google token must not create a user");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_health_stays_responsive_during_concurrent_logins() {
+    let (app, state) = setup_test_app().await;
+    let email = format!("argon_load_{}@example.test", Uuid::new_v4());
+    let password_hash = api::auth::password::hash_password("CorrectHorse1!").unwrap();
+    let user_id = sqlx::query_scalar!(
+        r#"
+        INSERT INTO users (email, password_hash, full_name, timezone, role, email_verified_at)
+        VALUES ($1, $2, 'Load User', 'UTC', 'user', now())
+        RETURNING id
+        "#,
+        email,
+        password_hash
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut login_tasks = Vec::new();
+    for i in 0..10 {
+        let app_clone = app.clone();
+        let email_clone = email.clone();
+        login_tasks.push(tokio::spawn(async move {
+            let res = app_clone
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/auth/login")
+                        .header(CONTENT_TYPE, "application/json")
+                        .header("x-forwarded-for", format!("10.0.0.{}", i + 1))
+                        .body(Body::from(
+                            serde_json::to_vec(&json!({
+                                "email": email_clone,
+                                "password": "WrongPassword1!"
+                            }))
+                            .unwrap(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let _ = res.status();
+        }));
+    }
+
+    let done_clone = done.clone();
+    let app_health = app.clone();
+    let health_task = tokio::spawn(async move {
+        let mut max_ms = 0u128;
+        while !done_clone.load(std::sync::atomic::Ordering::Relaxed) {
+            let t0 = std::time::Instant::now();
+            let res = app_health
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/health")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let elapsed_ms = t0.elapsed().as_millis();
+            if elapsed_ms > max_ms {
+                max_ms = elapsed_ms;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        max_ms
+    });
+
+    for t in login_tasks {
+        t.await.unwrap();
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    let max_health_ms = health_task.await.unwrap();
+
+    sqlx::query!("DELETE FROM users WHERE id = $1", user_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    eprintln!("max /health latency during 10 concurrent logins: {max_health_ms} ms");
+    assert!(
+        max_health_ms <= 500,
+        "/health latency exceeded 500ms during concurrent logins: {max_health_ms} ms"
+    );
+}
+
+#[tokio::test]
+async fn test_refresh_and_reset_password_race_leaves_no_valid_refresh_token() {
+    let (app, state) = setup_test_app().await;
+    let user = create_test_user(&state).await;
+
+    for _ in 0..20 {
+        let raw_refresh = jwt::generate_refresh_token();
+        let refresh_hash = jwt::hash_refresh_token(&raw_refresh);
+        sqlx::query!(
+            "INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)",
+            user.id,
+            refresh_hash,
+            Utc::now() + Duration::days(30)
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        let raw_reset = jwt::generate_refresh_token();
+        let reset_hash = jwt::hash_refresh_token(&raw_reset);
+        sqlx::query!(
+            "INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)",
+            user.id,
+            reset_hash,
+            Utc::now() + Duration::hours(1)
+        )
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+        let app_r = app.clone();
+        let app_p = app.clone();
+        let req_refresh = Request::builder()
+            .method("POST")
+            .uri("/v1/auth/refresh")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(&json!({ "refresh_token": raw_refresh })).unwrap(),
+            ))
+            .unwrap();
+        let req_reset = Request::builder()
+            .method("POST")
+            .uri("/v1/auth/reset-password")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(&json!({
+                    "token": raw_reset,
+                    "new_password": "NewStrongPassword1!"
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+
+        let (res_r, res_p) = tokio::join!(app_r.oneshot(req_refresh), app_p.oneshot(req_reset));
+        let _ = res_r.unwrap().status();
+        assert_eq!(res_p.unwrap().status(), StatusCode::OK);
+
+        let active_count = sqlx::query_scalar!(
+            "SELECT COUNT(*)::bigint FROM refresh_tokens WHERE user_id = $1 AND revoked = FALSE",
+            user.id
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap()
+        .unwrap_or(0);
+        // Either refresh committed before reset (so reset revoked it) or reset committed before refresh
+        // (so refresh saw revoked=TRUE and returned 401). Note: if we add user FOR UPDATE lock,
+        // active_count is always 0 when reset runs second OR first!
+        assert_eq!(
+            active_count, 0,
+            "a refresh token survived concurrent password reset"
+        );
+    }
+
+    sqlx::query!("DELETE FROM users WHERE id = $1", user.id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
 }

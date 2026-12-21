@@ -444,11 +444,11 @@ pub async fn google_auth(
                     linked_user
                 }
                 None => {
-                    let email_verified_at = if google_email_verified {
-                        Some(Utc::now())
-                    } else {
-                        None
-                    };
+                    if !google_email_verified {
+                        return Err(ApiError::Forbidden(GENERIC_GOOGLE_LINK_ERROR.into()));
+                    }
+
+                    let email_verified_at = Some(Utc::now());
 
                     let new_user = sqlx::query_as!(
                         User,
@@ -572,7 +572,7 @@ pub async fn register(
         .await;
 
     // 4. Hash password upfront (also provides Argon2 timing parity on existing-account path)
-    let password_hash = password::hash_password(&payload.password)?;
+    let password_hash = password::hash_password_async(payload.password.clone()).await?;
 
     let generic_response = (
         StatusCode::CREATED,
@@ -806,13 +806,15 @@ pub async fn login(
             .await?;
 
             if let Some(p) = pending {
-                if password::verify_password(&payload.password, &p.password_hash)? {
+                if password::verify_password_async(payload.password.clone(), p.password_hash)
+                    .await?
+                {
                     return Err(ApiError::EmailNotVerified(
                         "Please verify your email before signing in.".into(),
                     ));
                 }
             } else {
-                password::verify_dummy_password(&payload.password);
+                password::verify_dummy_password_async(payload.password.clone()).await;
             }
             return Err(ApiError::Unauthorized("Invalid email or password".into()));
         }
@@ -835,13 +837,14 @@ pub async fn login(
                 ));
             }
 
-            password::verify_dummy_password(&payload.password);
+            password::verify_dummy_password_async(payload.password.clone()).await;
             return Err(ApiError::Unauthorized("Invalid email or password".into()));
         }
     };
 
     // 3. Verify password with Argon2id (never log or return hash)
-    let is_valid = password::verify_password(&payload.password, pwd_hash)?;
+    let is_valid =
+        password::verify_password_async(payload.password.clone(), pwd_hash.clone()).await?;
     if !is_valid {
         return Err(ApiError::Unauthorized("Invalid email or password".into()));
     }
@@ -920,7 +923,9 @@ pub async fn verify_email(
         ));
     }
 
-    let password_matches = password::verify_password(&payload.password, &pending.password_hash)?;
+    let password_matches =
+        password::verify_password_async(payload.password.clone(), pending.password_hash.clone())
+            .await?;
     if !password_matches {
         let next_attempts = pending.failed_attempts + 1;
         sqlx::query!(
@@ -1271,7 +1276,15 @@ pub async fn reset_password(
         ));
     }
 
-    let new_hash = password::hash_password(&payload.new_password)?;
+    let new_hash = password::hash_password_async(payload.new_password.clone()).await?;
+
+    // Lock the user row to serialize against concurrent refresh token rotation.
+    sqlx::query!(
+        "SELECT id FROM users WHERE id = $1 FOR UPDATE",
+        record.user_id
+    )
+    .fetch_one(&mut *tx)
+    .await?;
 
     // Update password
     sqlx::query!(
@@ -1339,6 +1352,26 @@ pub async fn refresh_token(
 
     let token_hash = jwt::hash_refresh_token(&raw_token);
     let mut tx = state.pool.begin().await?;
+
+    // Read user_id without row lock, then lock users -> refresh_tokens in consistent order
+    // to serialize against concurrent reset_password without risking deadlocks.
+    let token_user_id: Option<uuid::Uuid> = sqlx::query_scalar!(
+        "SELECT user_id FROM refresh_tokens WHERE token_hash = $1",
+        token_hash
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(token_user_id) = token_user_id else {
+        return Err(ApiError::Unauthorized("Invalid refresh token".into()));
+    };
+
+    sqlx::query!(
+        "SELECT id FROM users WHERE id = $1 FOR UPDATE",
+        token_user_id
+    )
+    .fetch_one(&mut *tx)
+    .await?;
 
     let record = sqlx::query!(
         r#"
