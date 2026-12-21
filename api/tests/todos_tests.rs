@@ -468,3 +468,91 @@ async fn test_50_parallel_todo_completes_pay_once() {
 
     cleanup_users(&state.pool, &[user.id]).await;
 }
+
+#[tokio::test]
+async fn test_get_todos_far_future_does_not_materialize_unbounded_rows() {
+    let (app, state) = setup_test_app().await;
+    let (user, token) = create_test_user(&state).await;
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/todos")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "title": "Looping habit", "is_loop": true }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let local_today = sqlx::query_scalar!("SELECT (now() AT TIME ZONE 'UTC')::date as \"d!\"")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    for date_str in [
+        "2099-01-01".to_string(),
+        (local_today + Duration::days(30))
+            .format("%Y-%m-%d")
+            .to_string(),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/todos?date={date_str}"))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    let count_after_far_future = sqlx::query_scalar!(
+        "SELECT COUNT(*)::bigint as \"c!\" FROM todos WHERE user_id = $1",
+        user.id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        count_after_far_future, 1,
+        "far-future GET /v1/todos must not insert materialized rows"
+    );
+
+    let tomorrow = (local_today + Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    for _ in 0..2 {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/todos?date={tomorrow}"))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    let count_after_tomorrow = sqlx::query_scalar!(
+        "SELECT COUNT(*)::bigint as \"c!\" FROM todos WHERE user_id = $1",
+        user.id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(count_after_tomorrow, 2);
+
+    cleanup_users(&state.pool, &[user.id]).await;
+}

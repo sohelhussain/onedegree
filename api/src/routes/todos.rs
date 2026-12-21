@@ -49,13 +49,16 @@ fn validate_todo_minutes(minutes: Option<i32>) -> Result<i32, ApiError> {
     Ok(val)
 }
 
+const MAX_LOOP_MATERIALIZE_DAYS_AHEAD: i64 = 14;
+const MAX_LOOP_MATERIALIZE_ROWS: i64 = 100;
+
 async fn materialize_loop_todos(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_id: Uuid,
     target_date: NaiveDate,
 ) -> Result<(), ApiError> {
     // Materialize active looped todos whose original/parent date is strictly before target_date.
-    // Even if the user missed yesterday's looped todo, it appears again on target_date until is_loop is turned off.
+    // Bounded to MAX_LOOP_MATERIALIZE_ROWS per request so GET cannot create unbounded rows.
     sqlx::query!(
         r#"
         INSERT INTO todos (
@@ -83,12 +86,14 @@ async fn materialize_loop_todos(
                 )
           )
         ORDER BY COALESCE(t.loop_source_id, t.id), t.target_date DESC
+        LIMIT $3
         ON CONFLICT (user_id, loop_source_id, target_date)
         WHERE loop_source_id IS NOT NULL
         DO NOTHING
         "#,
         user_id,
-        target_date
+        target_date,
+        MAX_LOOP_MATERIALIZE_ROWS
     )
     .execute(&mut **tx)
     .await?;
@@ -147,7 +152,11 @@ pub async fn list_todos(
     .ok_or_else(|| ApiError::NotFound("User not found".into()))?;
 
     let target_date = query.date.unwrap_or(user_row.local_today);
-    materialize_loop_todos(&mut tx, auth_user.id, target_date).await?;
+    let max_materialize_date =
+        user_row.local_today + chrono::Duration::days(MAX_LOOP_MATERIALIZE_DAYS_AHEAD);
+    if target_date >= user_row.local_today && target_date <= max_materialize_date {
+        materialize_loop_todos(&mut tx, auth_user.id, target_date).await?;
+    }
 
     let todos = sqlx::query_as!(
         TodoItem,

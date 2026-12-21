@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO todos (\n            user_id, title, target_date, coin_reward, is_loop, loop_source_id, duration_minutes\n        )\n        SELECT DISTINCT ON (COALESCE(t.loop_source_id, t.id))\n            t.user_id,\n            t.title,\n            $2,\n            t.coin_reward,\n            TRUE,\n            COALESCE(t.loop_source_id, t.id),\n            t.duration_minutes\n        FROM todos t\n        WHERE t.user_id = $1\n          AND t.is_loop = TRUE\n          AND t.target_date < $2\n          AND NOT EXISTS (\n              SELECT 1 FROM todos existing\n              WHERE existing.user_id = $1\n                AND existing.target_date = $2\n                AND (\n                    existing.id = COALESCE(t.loop_source_id, t.id)\n                    OR existing.loop_source_id = COALESCE(t.loop_source_id, t.id)\n                )\n          )\n        ORDER BY COALESCE(t.loop_source_id, t.id), t.target_date DESC\n        LIMIT $3\n        ON CONFLICT (user_id, loop_source_id, target_date)\n        WHERE loop_source_id IS NOT NULL\n        DO NOTHING\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Date",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "272358459d3e48e11d8f0a348737d7f74045dc2147c63600b5d9ffe9885015fd"
+}

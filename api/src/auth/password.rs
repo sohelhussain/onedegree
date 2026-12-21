@@ -2,11 +2,20 @@ use argon2::{
     Argon2,
     password_hash::{PasswordHasher, PasswordVerifier},
 };
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Semaphore;
 
 use crate::errors::ApiError;
 
+const MAX_CONCURRENT_ARGON2: usize = 2;
+static ARGON2_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static DUMMY_HASH: OnceLock<String> = OnceLock::new();
+
+fn argon2_semaphore() -> Arc<Semaphore> {
+    ARGON2_SEMAPHORE
+        .get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_ARGON2)))
+        .clone()
+}
 
 fn dummy_password_hash() -> &'static str {
     DUMMY_HASH.get_or_init(|| {
@@ -17,6 +26,39 @@ fn dummy_password_hash() -> &'static str {
 
 pub fn verify_dummy_password(password: &str) {
     let _ = verify_password(password, dummy_password_hash());
+}
+
+pub async fn hash_password_async(password: String) -> Result<String, ApiError> {
+    validate_password_length(&password)?;
+    let _permit = argon2_semaphore()
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::Internal("Password hashing semaphore closed".into()))?;
+    tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|e| ApiError::Internal(format!("Password hashing task failed: {e}")))?
+}
+
+pub async fn verify_password_async(
+    password: String,
+    password_hash: String,
+) -> Result<bool, ApiError> {
+    if password.len() > MAX_PASSWORD_BYTES || password.chars().count() > MAX_PASSWORD_CHARS {
+        return Ok(false);
+    }
+    let _permit = argon2_semaphore()
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::Internal("Password verification semaphore closed".into()))?;
+    tokio::task::spawn_blocking(move || verify_password(&password, &password_hash))
+        .await
+        .map_err(|e| ApiError::Internal(format!("Password verification task failed: {e}")))?
+}
+
+pub async fn verify_dummy_password_async(password: String) {
+    if let Ok(_permit) = argon2_semaphore().acquire_owned().await {
+        let _ = tokio::task::spawn_blocking(move || verify_dummy_password(&password)).await;
+    }
 }
 
 pub const MIN_PASSWORD_CHARS: usize = 8;
