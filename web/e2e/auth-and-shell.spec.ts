@@ -1173,7 +1173,7 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
   test("rapid failed logins hit rate limit and UI shows friendly message", async ({
     browser,
   }) => {
-    test.setTimeout(95_000);
+    test.setTimeout(160_000);
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
     });
@@ -1213,6 +1213,9 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await fillField(page.getByLabel("Password"), "WrongPassword1!");
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByTestId("login-error")).toContainText("Invalid email or password");
+
+    // Let the 60s IP login window clear so subsequent specs start with a fresh 0/10 bucket.
+    await page.waitForTimeout(61_000);
 
     await context.close();
   });
