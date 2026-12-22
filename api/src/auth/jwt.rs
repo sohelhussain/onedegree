@@ -90,4 +90,72 @@ mod tests {
         assert_eq!(hash1, hash2);
         assert_eq!(hash1.len(), 64);
     }
+
+    #[test]
+    fn test_jwt_rejects_oversized_wrong_alg_expired_and_missing_exp() {
+        let secret = b"my-super-secret-key-for-testing-purposes";
+        let user_id = Uuid::new_v4();
+
+        // 1. 8193-byte token rejected immediately with 401
+        let huge = "a".repeat(MAX_TOKEN_BYTES + 1);
+        assert!(matches!(
+            verify_access_token(&huge, secret),
+            Err(ApiError::Unauthorized(_))
+        ));
+
+        // 2. Wrong algorithm (HS384 vs required HS256)
+        let now = Utc::now().timestamp() as usize;
+        let claims = Claims {
+            sub: user_id.to_string(),
+            iat: now,
+            exp: now + 900,
+        };
+        let wrong_alg = encode(
+            &Header::new(jsonwebtoken::Algorithm::HS384),
+            &claims,
+            &EncodingKey::from_secret(secret),
+        )
+        .unwrap();
+        assert!(matches!(
+            verify_access_token(&wrong_alg, secret),
+            Err(ApiError::Unauthorized(_))
+        ));
+
+        // 3. Expired token (well past default 60s leeway)
+        let expired_claims = Claims {
+            sub: user_id.to_string(),
+            iat: now - 1000,
+            exp: now - 120,
+        };
+        let expired = encode(
+            &Header::default(),
+            &expired_claims,
+            &EncodingKey::from_secret(secret),
+        )
+        .unwrap();
+        assert!(matches!(
+            verify_access_token(&expired, secret),
+            Err(ApiError::Unauthorized(_))
+        ));
+
+        // 4. Missing exp claim
+        #[derive(Serialize)]
+        struct NoExp<'a> {
+            sub: &'a str,
+            iat: usize,
+        }
+        let no_exp = encode(
+            &Header::default(),
+            &NoExp {
+                sub: &user_id.to_string(),
+                iat: now,
+            },
+            &EncodingKey::from_secret(secret),
+        )
+        .unwrap();
+        assert!(matches!(
+            verify_access_token(&no_exp, secret),
+            Err(ApiError::Unauthorized(_))
+        ));
+    }
 }

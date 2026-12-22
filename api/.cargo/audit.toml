@@ -14,11 +14,8 @@ ignore = [
     "RUSTSEC-2026-0548",
     "RUSTSEC-2026-0545",
 
-    # rsa v0.9.10 — linked via jsonwebtoken 10.4.0 (rust_crypto) for RS256 public-key
-    # verification of Google ID tokens only. `api` never performs RSA private-key signing
-    # or decryption (the Marvin Attack timing side-channel requires private-key operations).
-    # Note: switching jsonwebtoken to `aws_lc_rs` removes `rsa` completely if desired.
-    # Evidence: `cargo tree -e normal -i rsa` shows `rsa v0.9.10 -> jsonwebtoken v10.4.0 -> api`.
+    # rsa — unused in `api` (pulled into Cargo.lock by non-postgres sqlx driver entries).
+    # Evidence: `cargo tree -e normal -i rsa` and `cargo tree -i rsa` return empty for `api` (Postgres-only features).
     # Review by: 2027-01-15
     "RUSTSEC-2023-0071",
 
