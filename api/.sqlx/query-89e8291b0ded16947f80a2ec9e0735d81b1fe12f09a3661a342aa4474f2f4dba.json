@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE pending_registrations\n            SET pending_full_name = $2,\n                pending_password_hash = $3,\n                pending_token_hash = $4,\n                pending_expires_at = $5,\n                pending_failed_attempts = 0,\n                last_sent_at = now(),\n                send_count = $6\n            WHERE id = $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Varchar",
+        "Varchar",
+        "Varchar",
+        "Timestamptz",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "89e8291b0ded16947f80a2ec9e0735d81b1fe12f09a3661a342aa4474f2f4dba"
+}

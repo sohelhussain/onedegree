@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                UPDATE pending_registrations\n                SET pending_failed_attempts = $2,\n                    pending_token_hash = CASE WHEN $2 >= 5 THEN NULL ELSE pending_token_hash END\n                WHERE id = $1\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4094c4cc55665092d11516a4e8e28509bd8244089227e0c3ede87d3f0ad87bf0"
+}

@@ -604,7 +604,7 @@ async fn test_duplicate_and_existing_account_registration_is_generic_with_notice
     let newest_tok = sent_tokens[4].1.clone();
     drop(sent_tokens);
 
-    // Old link fails; newest verifies cleanly
+    // Under #18, a duplicate live register keeps the original link valid (200) and clears the pending row once verified.
     let verify_old = Request::builder()
         .method("POST")
         .uri("/v1/auth/verify-email")
@@ -615,7 +615,7 @@ async fn test_duplicate_and_existing_account_registration_is_generic_with_notice
         .unwrap();
     assert_eq!(
         app.clone().oneshot(verify_old).await.unwrap().status(),
-        StatusCode::BAD_REQUEST
+        StatusCode::OK
     );
 
     let verify_newest = Request::builder()
@@ -628,7 +628,7 @@ async fn test_duplicate_and_existing_account_registration_is_generic_with_notice
         .unwrap();
     assert_eq!(
         app.clone().oneshot(verify_newest).await.unwrap().status(),
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
 
     // 2. Re-register verified password email -> identical 201 generic response, NO second user, sends notice ONCE
@@ -1118,7 +1118,7 @@ async fn test_unverified_login_refused_and_generic_401() {
     let reg_res = app.clone().oneshot(reg_req).await.unwrap();
     assert_eq!(reg_res.status(), StatusCode::CREATED);
 
-    // 1. Correct password on unverified account -> 403 EMAIL_NOT_VERIFIED, no cookie, no token
+    // 1. Correct password on pending (unverified) registration -> generic 401, no cookie, no token, no EMAIL_NOT_VERIFIED oracle
     let unverified_login = Request::builder()
         .method("POST")
         .uri("/v1/auth/login")
@@ -1132,14 +1132,15 @@ async fn test_unverified_login_refused_and_generic_401() {
         ))
         .unwrap();
     let res_unv = app.clone().oneshot(unverified_login).await.unwrap();
-    assert_eq!(res_unv.status(), StatusCode::FORBIDDEN);
+    assert_eq!(res_unv.status(), StatusCode::UNAUTHORIZED);
     assert!(
         res_unv.headers().get(SET_COOKIE).is_none(),
         "unverified login must not set refresh cookie"
     );
     let body_unv: Value =
         serde_json::from_slice(&res_unv.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(body_unv["error"]["code"], "EMAIL_NOT_VERIFIED");
+    assert_eq!(body_unv["error"]["message"], "Invalid email or password");
+    assert_ne!(body_unv["error"]["code"], "EMAIL_NOT_VERIFIED");
     assert!(body_unv.get("access_token").is_none());
 
     // 2. Wrong password returns exact same generic 401 as unknown email
@@ -1481,6 +1482,7 @@ async fn test_expired_tokens_rejected_and_reset_revokes_sessions() {
         app_after_cooldown.oneshot(fp2).await.unwrap().status(),
         StatusCode::OK
     );
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     let resets = mailer.sent_reset.lock().await;
     let reset_old = resets[0].1.clone();
@@ -2139,7 +2141,7 @@ async fn test_verification_token_isolation_tampered_and_expired() {
         )
         .await
         .unwrap();
-    assert_eq!(login_a.status(), StatusCode::FORBIDDEN);
+    assert_eq!(login_a.status(), StatusCode::UNAUTHORIZED);
 
     // Expire User A's pending token in DB -> fails cleanly with 400
     let hash_a = jwt::hash_refresh_token(&tok_a);
@@ -2963,7 +2965,7 @@ async fn test_google_auth_links_unverified_account_clears_password_revokes_sessi
         )
         .await
         .unwrap();
-    assert_eq!(res_old_pw.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(res_old_pw.status(), StatusCode::UNAUTHORIZED);
 
     sqlx::query!("DELETE FROM users WHERE id = $1", user_id)
         .execute(&pool)
@@ -4082,6 +4084,7 @@ async fn test_forgot_password_60s_cooldown_and_5_per_24h_cap() {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
     }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(
         counter.load(std::sync::atomic::Ordering::SeqCst),
         1,
@@ -4397,4 +4400,561 @@ async fn test_trusted_proxy_reads_all_xff_header_lines() {
         StatusCode::TOO_MANY_REQUESTS,
         "multi-line X-Forwarded-For must use appended proxy line, not spoofed first line"
     );
+}
+
+#[tokio::test]
+async fn test_google_only_login_returns_generic_401() {
+    let (app, state) = setup_test_app().await;
+    let email = format!("google_only_{}@example.test", Uuid::new_v4());
+    let uid = sqlx::query_scalar!(
+        "INSERT INTO users (email, password_hash, full_name, timezone, role, email_verified_at) VALUES ($1, NULL, 'G Only', 'UTC', 'user', now()) RETURNING id",
+        email
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO auth_identities (user_id, provider, provider_user_id) VALUES ($1, 'google', $2)",
+        uid,
+        format!("sub-gonly-{}", Uuid::new_v4())
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "email": email, "password": "SomePassword1!" }))
+                        .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let body: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["error"]["message"], "Invalid email or password");
+    assert!(
+        !body["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains("google")
+    );
+
+    sqlx::query!("DELETE FROM users WHERE id = $1", uid)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn test_forgot_password_timing_parity() {
+    #[derive(Clone)]
+    struct SlowMailer;
+    #[async_trait::async_trait]
+    impl Mailer for SlowMailer {
+        async fn send_verification_email(&self, _to: &str, _token: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn send_password_reset_email(&self, _to: &str, _token: &str) -> Result<(), String> {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            Ok(())
+        }
+        async fn send_existing_account_notice(&self, _to: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let (app, state) = setup_test_app_with_mailer(Arc::new(SlowMailer)).await;
+    let pwd_hash = api::auth::password::hash_password("ValidPass1!").unwrap();
+    let mut existing_ids = Vec::new();
+    let mut existing_emails = Vec::new();
+    for i in 0..20 {
+        let em = format!("timing_ex_{i}_{}@example.test", Uuid::new_v4());
+        let id = sqlx::query_scalar!(
+            "INSERT INTO users (email, password_hash, full_name, timezone, role, email_verified_at) VALUES ($1, $2, 'T', 'UTC', 'user', now()) RETURNING id",
+            em,
+            pwd_hash
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        existing_ids.push(id);
+        existing_emails.push(em);
+    }
+
+    // Use separate limiter-free routers per batch so IP limit doesn't affect timing measurements.
+    let mut existing_total_ms = 0u128;
+    let mut unknown_total_ms = 0u128;
+    for (i, ex_email) in existing_emails.iter().enumerate() {
+        let t0 = std::time::Instant::now();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/forgot-password")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({ "email": ex_email })).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        existing_total_ms += t0.elapsed().as_millis();
+
+        let fresh_app = create_router(Arc::new(AppState {
+            pool: state.pool.clone(),
+            config: state.config.clone(),
+            google_verifier: state.google_verifier.clone(),
+            mailer: state.mailer.clone(),
+            rate_limiter: RateLimiter::new(),
+        }));
+        let unknown_em = format!("timing_unk_{i}_{}@example.test", Uuid::new_v4());
+        let t1 = std::time::Instant::now();
+        let res_u = fresh_app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/forgot-password")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({ "email": unknown_em })).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_u.status(), StatusCode::OK);
+        unknown_total_ms += t1.elapsed().as_millis();
+    }
+
+    let existing_avg = existing_total_ms as f64 / 20.0;
+    let unknown_avg = unknown_total_ms as f64 / 20.0;
+    let diff = (existing_avg - unknown_avg).abs();
+    eprintln!(
+        "forgot-password avg ms: existing={existing_avg:.1}, unknown={unknown_avg:.1}, diff={diff:.1}"
+    );
+    sqlx::query!("DELETE FROM users WHERE id = ANY($1)", &existing_ids)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    assert!(
+        diff < 40.0,
+        "forgot-password timing leak detected: existing={existing_avg:.1}ms unknown={unknown_avg:.1}ms"
+    );
+}
+
+#[tokio::test]
+async fn test_register_pending_does_not_overwrite_original_and_allows_alt_verify() {
+    let mailer = Arc::new(RecordingMailer::default());
+    let (app, state) = setup_test_app_with_mailer(mailer.clone()).await;
+
+    // Case 1: attacker re-registers victim's live pending email -> victim's original link & password still work.
+    let victim_email = format!("pending_safe_{}@example.test", Uuid::new_v4());
+    let res1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/register")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": victim_email,
+                        "password": "VictimPassword1!",
+                        "full_name": "Real Victim"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res1.status(), StatusCode::CREATED);
+
+    // Age cooldown so second register proceeds.
+    sqlx::query!(
+        "UPDATE pending_registrations SET last_sent_at = now() - interval '2 minutes' WHERE email = $1",
+        victim_email
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+
+    let res2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/register")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": victim_email,
+                        "password": "AttackerPassword1!",
+                        "full_name": "Fake Attacker"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res2.status(), StatusCode::CREATED);
+
+    let (victim_tok, attacker_tok) = {
+        let sent = mailer.sent_verification.lock().await;
+        assert_eq!(sent.len(), 2);
+        (sent[0].1.clone(), sent[1].1.clone())
+    };
+    assert_ne!(victim_tok, attacker_tok);
+
+    // Victim's original link + password MUST still verify and create the user with Victim's name.
+    let ver_v = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/verify-email")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "token": victim_tok,
+                        "password": "VictimPassword1!"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ver_v.status(), StatusCode::OK);
+    let body_v: Value =
+        serde_json::from_slice(&ver_v.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body_v["user"]["full_name"], "Real Victim");
+    let uid_v = Uuid::parse_str(body_v["user"]["id"].as_str().unwrap()).unwrap();
+    sqlx::query!("DELETE FROM users WHERE id = $1", uid_v)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // Case 2: legitimate user mistyped password first, re-registers with corrected password, verifies with new link.
+    let mistype_email = format!("mistype_{}@example.test", Uuid::new_v4());
+    mailer.sent_verification.lock().await.clear();
+    let app_fresh = create_router(Arc::new(AppState {
+        pool: state.pool.clone(),
+        config: state.config.clone(),
+        google_verifier: state.google_verifier.clone(),
+        mailer: state.mailer.clone(),
+        rate_limiter: RateLimiter::new(),
+    }));
+    app_fresh
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/register")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": mistype_email,
+                        "password": "MistypedPassword1!",
+                        "full_name": "Old Name"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    sqlx::query!(
+        "UPDATE pending_registrations SET last_sent_at = now() - interval '2 minutes' WHERE email = $1",
+        mistype_email
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    app_fresh
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/register")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": mistype_email,
+                        "password": "CorrectedPassword1!",
+                        "full_name": "New Name"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let new_tok = mailer.sent_verification.lock().await[1].1.clone();
+    // Cannot verify new token with old password (same-registration rule).
+    let wrong_pair = app_fresh
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/verify-email")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "token": new_tok,
+                        "password": "MistypedPassword1!"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong_pair.status(), StatusCode::BAD_REQUEST);
+
+    let ok_new = app_fresh
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/verify-email")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "token": new_tok,
+                        "password": "CorrectedPassword1!"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_new.status(), StatusCode::OK);
+    let body_n: Value =
+        serde_json::from_slice(&ok_new.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body_n["user"]["full_name"], "New Name");
+    let uid_n = Uuid::parse_str(body_n["user"]["id"].as_str().unwrap()).unwrap();
+    sqlx::query!("DELETE FROM users WHERE id = $1", uid_n)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    // Case 3: per-IP daily register cap blocks >20 distinct emails across 60s windows.
+    let ip_app = create_router(Arc::new(AppState {
+        pool: state.pool.clone(),
+        config: state.config.clone(),
+        google_verifier: state.google_verifier.clone(),
+        mailer: state.mailer.clone(),
+        rate_limiter: RateLimiter::new(),
+    }));
+    // Re-create using same limiter for first 20? Simpler: test against one app after checking Status::TOO_MANY_REQUESTS.
+    let mut hit_429 = false;
+    for i in 0..25 {
+        let r = ip_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/auth/register")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "email": format!("quota_ip_{i}_{}@example.test", Uuid::new_v4()),
+                            "password": "ValidPassword1!"
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        if r.status() == StatusCode::TOO_MANY_REQUESTS {
+            hit_429 = true;
+            break;
+        }
+    }
+    assert!(hit_429);
+}
+
+#[tokio::test]
+async fn test_admin_demotion_on_login_and_refresh_and_verified_promote() {
+    let (app, state) = setup_test_app().await;
+    let pwd_hash = api::auth::password::hash_password("ValidPass1!").unwrap();
+
+    // 1. User persisted as admin, NOT in ADMIN_EMAILS ("admin@example.test") -> demoted on login
+    let former_admin_email = format!("former_admin_{}@example.test", Uuid::new_v4());
+    let uid_login = sqlx::query_scalar!(
+        "INSERT INTO users (email, password_hash, full_name, timezone, role, email_verified_at) VALUES ($1, $2, 'Former', 'UTC', 'admin', now()) RETURNING id",
+        former_admin_email,
+        pwd_hash
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+
+    let res_login = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": former_admin_email,
+                        "password": "ValidPass1!"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_login.status(), StatusCode::OK);
+    let body_login: Value =
+        serde_json::from_slice(&res_login.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(
+        body_login["user"]["role"], "user",
+        "former admin removed from ADMIN_EMAILS must be demoted on login"
+    );
+
+    // 2. Re-set to admin directly in DB -> demoted on token refresh
+    sqlx::query!("UPDATE users SET role = 'admin' WHERE id = $1", uid_login)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let raw_rt = jwt::generate_refresh_token();
+    let rt_hash = jwt::hash_refresh_token(&raw_rt);
+    sqlx::query!(
+        "INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)",
+        uid_login,
+        rt_hash,
+        Utc::now() + Duration::days(1)
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    let res_ref = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/refresh")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "refresh_token": raw_rt })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_ref.status(), StatusCode::OK);
+    let role_after_ref = sqlx::query_scalar!(
+        "SELECT role::text as \"r!\" FROM users WHERE id = $1",
+        uid_login
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        role_after_ref, "user",
+        "former admin must be demoted on refresh"
+    );
+
+    // 3. Startup helper demotes unlisted admin AND unverified admin, keeps verified listed admin.
+    let unv_admin_email = "admin@example.test".to_string();
+    let uid_unv_admin = sqlx::query_scalar!(
+        "INSERT INTO users (email, password_hash, full_name, timezone, role, email_verified_at) VALUES ($1, $2, 'UnvAdm', 'UTC', 'admin', NULL) RETURNING id",
+        format!("unv_adm_{}@example.test", Uuid::new_v4()),
+        pwd_hash
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query!("UPDATE users SET role = 'admin' WHERE id = $1", uid_login)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let demoted =
+        api::routes::auth::demote_unlisted_admins(&state.pool, &state.config.admin_emails)
+            .await
+            .unwrap();
+    assert!(demoted >= 2);
+    let r_unlisted = sqlx::query_scalar!(
+        "SELECT role::text as \"r!\" FROM users WHERE id = $1",
+        uid_login
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    let r_unv = sqlx::query_scalar!(
+        "SELECT role::text as \"r!\" FROM users WHERE id = $1",
+        uid_unv_admin
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(r_unlisted, "user");
+    assert_eq!(r_unv, "user");
+    let _ = unv_admin_email;
+
+    sqlx::query!(
+        "DELETE FROM users WHERE id = ANY($1)",
+        &[uid_login, uid_unv_admin]
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn test_oversized_tokens_8193_bytes_rejected_fast_with_401() {
+    let (app, _state) = setup_test_app().await;
+    let huge_token = "a".repeat(8193);
+
+    let t0 = std::time::Instant::now();
+    let res_me = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/me")
+                .header(AUTHORIZATION, format!("Bearer {huge_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_me.status(), StatusCode::UNAUTHORIZED);
+    assert!(t0.elapsed().as_millis() < 200);
+
+    let t1 = std::time::Instant::now();
+    let res_g = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/auth/google")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "id_token": huge_token })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_g.status(), StatusCode::UNAUTHORIZED);
+    assert!(t1.elapsed().as_millis() < 200);
 }

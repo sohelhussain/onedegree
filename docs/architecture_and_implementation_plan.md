@@ -290,7 +290,7 @@ onedegree/
 |---|---|---|---|
 | `POST` | `/v1/auth/google` | Verify Google ID token, link identity, issue tokens | No |
 | `POST` | `/v1/auth/register` | Register with email & password (Argon2id, min 8 chars, rate-limited) | No |
-| `POST` | `/v1/auth/login` | Login with email & password (rate-limited, requires verified email or 403 `EMAIL_NOT_VERIFIED`) | No |
+| `POST` | `/v1/auth/login` | Login with email & password (rate-limited per IP and per email; generic 401 for unknown/unverified/Google-only accounts) | No |
 | `POST` | `/v1/auth/verify-email` | Verify `{ token, password }` to create verified user, clear pending row & issue session | No |
 | `POST` | `/v1/auth/resend-verification` | Resend verification link (generic 200, 60s cooldown, invalidates old tokens) | No |
 | `POST` | `/v1/auth/forgot-password` | Dispatch password reset token email via Mailer | No |
@@ -313,3 +313,6 @@ onedegree/
 | `GET` | `/v1/rewards/redemptions` | Paginated reward redemption history | Yes |
 | `GET` | `/v1/rewards/price-suggestion` | 14-day effort-based Small/Medium/Big price suggestions & minimum | Yes |
 | `GET` | `/v1/swagger-ui` | Interactive OpenAPI documentation | No |
+
+### Accepted Session Tradeoffs (Threat Model "Not Wanted")
+- Access JWTs remain stateless and valid for up to 15 minutes after logout or password reset (refresh tokens are revoked immediately, preventing renewal).

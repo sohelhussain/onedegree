@@ -162,6 +162,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         info!("Database migrations applied successfully.");
     }
 
+    match api::routes::auth::demote_unlisted_admins(&pool, &config.admin_emails).await {
+        Ok(count) if count > 0 => {
+            info!("Startup admin reconciliation demoted {count} unlisted/unverified admin(s).");
+        }
+        Ok(_) => {}
+        Err(err) => {
+            error!("FATAL: Failed to reconcile admin roles on startup: {}", err);
+            return Err(err.into());
+        }
+    }
+
     let google_verifier = GoogleVerifier::with_jwks_url(
         config.google_client_id.clone(),
         config.google_jwks_url.clone(),

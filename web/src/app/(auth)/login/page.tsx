@@ -4,12 +4,10 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
-import { ApiError } from "@/lib/api";
 import { isEmailAuthEnabled, sanitizeNextPath } from "@/lib/auth-utils";
 import { LogoMark } from "@/components/brand/logo-mark";
 import { GoogleSignInButton } from "@/components/auth/google-sign-in-button";
-import { ResendVerificationButton } from "@/components/auth/resend-verification-card";
-import { Loader2, AlertCircle, MailWarning } from "lucide-react";
+import { Loader2, AlertCircle } from "lucide-react";
 import { toast } from "sonner";
 
 function LoginView() {
@@ -25,7 +23,6 @@ function LoginView() {
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [needsVerificationEmail, setNeedsVerificationEmail] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isLoading && user) {
@@ -37,7 +34,6 @@ function LoginView() {
     e.preventDefault();
     if (submittingRef.current) return;
     setErrorMessage(null);
-    setNeedsVerificationEmail(null);
 
     const submittedEmail = email.trim();
     const submittedPassword = password;
@@ -56,15 +52,9 @@ function LoginView() {
       setTab("google");
       router.replace(nextPath);
     } catch (err: unknown) {
-      if (err instanceof ApiError && err.code === "EMAIL_NOT_VERIFIED") {
-        setNeedsVerificationEmail(submittedEmail);
-        setErrorMessage("Verify your email before signing in.");
-        toast.error("Please verify your email before signing in.");
-      } else {
-        const msg = err instanceof Error ? err.message : "Invalid email or password";
-        setErrorMessage(msg);
-        toast.error(msg);
-      }
+      const msg = err instanceof Error ? err.message : "Invalid email or password";
+      setErrorMessage(msg);
+      toast.error(msg);
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -106,7 +96,6 @@ function LoginView() {
                 onClick={() => {
                   setTab("google");
                   setErrorMessage(null);
-                  setNeedsVerificationEmail(null);
                 }}
                 className={`min-h-[44px] rounded-lg text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
                   tab === "google"
@@ -200,7 +189,7 @@ function LoginView() {
                 />
               </div>
 
-              {errorMessage && !needsVerificationEmail && (
+              {errorMessage && (
                 <div
                   role="alert"
                   data-testid="login-error"
@@ -208,28 +197,6 @@ function LoginView() {
                 >
                   <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-red-400" />
                   <span>{errorMessage}</span>
-                </div>
-              )}
-
-              {needsVerificationEmail && (
-                <div
-                  role="alert"
-                  data-testid="verify-email-notice"
-                  className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-3"
-                >
-                  <div className="flex items-start gap-2 text-xs text-amber-200">
-                    <MailWarning className="h-4 w-4 shrink-0 mt-0.5 text-[var(--coin-gold)]" />
-                    <div>
-                      <p className="font-semibold text-[var(--coin-gold)]">Verify your email</p>
-                      <p className="text-amber-200/80 mt-0.5">
-                        Your account is not verified yet. Check your inbox or request a fresh link.
-                      </p>
-                    </div>
-                  </div>
-                  <ResendVerificationButton
-                    email={needsVerificationEmail}
-                    label="Resend verification"
-                  />
                 </div>
               )}
 
@@ -242,15 +209,26 @@ function LoginView() {
                 <span>{submitting ? "Signing in..." : "Sign in"}</span>
               </button>
 
-              <p className="text-center text-xs text-[var(--text-muted)] pt-1">
-                New to 1degree?{" "}
-                <Link
-                  href="/register"
-                  className="text-emerald-400 hover:text-emerald-300 font-medium py-1 px-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-                >
-                  Create an account
-                </Link>
-              </p>
+              <div className="space-y-2 pt-1 text-center text-xs text-[var(--text-muted)]">
+                <p>Signed up with Google? Use the Google button above.</p>
+                <p>
+                  <Link
+                    href="/check-email"
+                    className="text-emerald-400 hover:text-emerald-300 font-medium py-1 px-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                  >
+                    Resend verification email
+                  </Link>
+                </p>
+                <p>
+                  New to 1degree?{" "}
+                  <Link
+                    href="/register"
+                    className="text-emerald-400 hover:text-emerald-300 font-medium py-1 px-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                  >
+                    Create an account
+                  </Link>
+                </p>
+              </div>
             </form>
           )}
         </section>

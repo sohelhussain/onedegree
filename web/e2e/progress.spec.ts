@@ -9,7 +9,10 @@ const TEST_PASS_HASH =
 const RUN_ID = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
 const FREE_EMAIL = `e2e_progress_free_${RUN_ID}@example.test`;
 const PREM_EMAIL = `e2e_progress_prem_${RUN_ID}@example.test`;
-const ADMIN_EMAIL = `e2e_progress_admin_${RUN_ID}@example.test`;
+// Use the configured test admin email from ADMIN_EMAILS so login reconciliation keeps role='admin'.
+const CONFIGURED_ADMIN_EMAIL =
+  process.env.ADMIN_EMAILS?.split(",")[0]?.trim() || "ci-admin@example.test";
+const ADMIN_EMAIL = CONFIGURED_ADMIN_EMAIL;
 const EMPTY_EMAIL = `e2e_progress_empty_${RUN_ID}@example.test`;
 
 function runLocalSql(sql: string): string {

@@ -157,6 +157,10 @@ impl GoogleVerifier {
     }
 
     pub async fn verify(&self, id_token: &str) -> Result<GoogleClaims, ApiError> {
+        if id_token.len() > crate::auth::jwt::MAX_TOKEN_BYTES {
+            return Err(ApiError::Unauthorized("Invalid Google ID token".into()));
+        }
+
         // 1. Parse token header to retrieve `kid`
         let header = decode_header(id_token)
             .map_err(|e| ApiError::BadRequest(format!("Invalid Google ID token header: {}", e)))?;
@@ -184,10 +188,11 @@ impl GoogleVerifier {
             ApiError::Internal(format!("Failed to construct RSA decoding key: {}", e))
         })?;
 
-        // 4. Configure strict validation (iss, aud, exp)
+        // 4. Configure strict validation (algorithm, iss, aud, exp, required claims)
         let mut validation = Validation::new(Algorithm::RS256);
         validation.set_issuer(&["https://accounts.google.com", "accounts.google.com"]);
         validation.set_audience(&[&self.client_id]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
         validation.validate_exp = true;
 
         // 5. Decode and verify signature

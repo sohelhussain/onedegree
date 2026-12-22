@@ -218,6 +218,75 @@ fn build_cookie_header(token: &str, max_age: i64, is_secure: bool) -> String {
 
 const GENERIC_GOOGLE_LINK_ERROR: &str = "This Google account cannot be used to sign in.";
 
+pub async fn demote_unlisted_admins(
+    pool: &sqlx::PgPool,
+    admin_emails: &[String],
+) -> Result<u64, sqlx::Error> {
+    let allowed: Vec<String> = admin_emails
+        .iter()
+        .map(|e| e.trim().to_ascii_lowercase())
+        .collect();
+    let demoted_ids = sqlx::query_scalar!(
+        r#"
+        UPDATE users
+        SET role = 'user', updated_at = now()
+        WHERE role = 'admin'
+          AND (
+              email IS NULL
+              OR email_verified_at IS NULL
+              OR LOWER(email) != ALL($1)
+          )
+        RETURNING id
+        "#,
+        &allowed
+    )
+    .fetch_all(pool)
+    .await?;
+
+    for uid in &demoted_ids {
+        tracing::info!(user_id = %uid, "demoted");
+    }
+    Ok(demoted_ids.len() as u64)
+}
+
+async fn reconcile_user_admin_role(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: uuid::Uuid,
+    email: Option<&str>,
+    is_verified: bool,
+    current_role: UserRole,
+    admin_emails: &[String],
+) -> Result<UserRole, ApiError> {
+    let is_listed = email
+        .map(|e| admin_emails.contains(&e.trim().to_ascii_lowercase()))
+        .unwrap_or(false);
+    let should_be_admin = is_verified && is_listed;
+
+    if current_role == UserRole::Admin && !should_be_admin {
+        sqlx::query!(
+            "UPDATE users SET role = 'user', updated_at = now() WHERE id = $1",
+            user_id
+        )
+        .execute(&mut **tx)
+        .await?;
+        tracing::info!(user_id = %user_id, "demoted");
+        return Ok(UserRole::User);
+    }
+
+    if current_role != UserRole::Admin && should_be_admin {
+        sqlx::query!(
+            "UPDATE users SET role = 'admin', updated_at = now() WHERE id = $1",
+            user_id
+        )
+        .execute(&mut **tx)
+        .await?;
+        tracing::info!(user_id = %user_id, "promoted");
+        return Ok(UserRole::Admin);
+    }
+
+    Ok(current_role)
+}
+
 #[utoipa::path(
     post,
     path = "/v1/auth/google",
@@ -286,32 +355,19 @@ pub async fn google_auth(
     let user = match existing_user_id {
         Some(uid) => {
             if google_email_verified {
-                if initial_role == UserRole::Admin {
-                    sqlx::query!(
-                        r#"
-                        UPDATE users
-                        SET role = 'admin', email_verified_at = COALESCE(email_verified_at, now())
-                        WHERE id = $1
-                        "#,
-                        uid
-                    )
-                    .execute(&mut *tx)
-                    .await?;
-                } else {
-                    sqlx::query!(
-                        r#"
-                        UPDATE users
-                        SET email_verified_at = COALESCE(email_verified_at, now())
-                        WHERE id = $1 AND email_verified_at IS NULL
-                        "#,
-                        uid
-                    )
-                    .execute(&mut *tx)
-                    .await?;
-                }
+                sqlx::query!(
+                    r#"
+                    UPDATE users
+                    SET email_verified_at = COALESCE(email_verified_at, now())
+                    WHERE id = $1 AND email_verified_at IS NULL
+                    "#,
+                    uid
+                )
+                .execute(&mut *tx)
+                .await?;
             }
 
-            sqlx::query_as!(
+            let mut existing = sqlx::query_as!(
                 User,
                 r#"
                 SELECT id, email, password_hash, full_name, avatar_url, timezone, coin_balance,
@@ -323,7 +379,18 @@ pub async fn google_auth(
                 uid
             )
             .fetch_one(&mut *tx)
-            .await?
+            .await?;
+
+            existing.role = reconcile_user_admin_role(
+                &mut tx,
+                existing.id,
+                existing.email.as_deref(),
+                existing.email_verified_at.is_some(),
+                existing.role,
+                &state.config.admin_emails,
+            )
+            .await?;
+            existing
         }
         None => {
             let existing_by_email = if let Some(ref em) = normalized_email {
@@ -565,6 +632,14 @@ pub async fn register(
             std::time::Duration::from_secs(60),
         )
         .await?;
+    state
+        .rate_limiter
+        .check(
+            &format!("register:ip:day:{}", ip),
+            20,
+            std::time::Duration::from_secs(86_400),
+        )
+        .await?;
 
     // 2. Validate email, name, and password length BEFORE Argon2 hashing
     let email = validate_and_normalize_email(&payload.email)?;
@@ -642,53 +717,72 @@ pub async fn register(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let next_send_count = if let Some(pending) = existing_pending {
+    let raw_token = jwt::generate_refresh_token();
+    let token_hash = jwt::hash_refresh_token(&raw_token);
+    let expires_at = Utc::now() + Duration::hours(24);
+
+    if let Some(pending) = existing_pending {
+        // Keep the original live registration intact until verified or expired;
+        // store the alternate attempt in pending_* columns with its own token hash.
         let elapsed = Utc::now().signed_duration_since(pending.last_sent_at);
         if elapsed < Duration::seconds(60) {
             tx.rollback().await?;
             return Ok(generic_response);
         }
-        let count = if elapsed >= Duration::hours(24) {
+        let next_send_count = if elapsed >= Duration::hours(24) {
             1
         } else {
             pending.send_count + 1
         };
-        if count > 5 {
+        if next_send_count > 5 {
             tx.rollback().await?;
             return Ok(generic_response);
         }
-        count
+        sqlx::query!(
+            r#"
+            UPDATE pending_registrations
+            SET pending_full_name = $2,
+                pending_password_hash = $3,
+                pending_token_hash = $4,
+                pending_expires_at = $5,
+                pending_failed_attempts = 0,
+                last_sent_at = now(),
+                send_count = $6
+            WHERE id = $1
+            "#,
+            pending.id,
+            full_name,
+            password_hash,
+            token_hash,
+            expires_at,
+            next_send_count
+        )
+        .execute(&mut *tx)
+        .await?;
     } else {
-        1
-    };
-
-    let raw_token = jwt::generate_refresh_token();
-    let token_hash = jwt::hash_refresh_token(&raw_token);
-    let expires_at = Utc::now() + Duration::hours(24);
-
-    sqlx::query!(
-        r#"
-        INSERT INTO pending_registrations
-            (email, full_name, password_hash, token_hash, expires_at, last_sent_at, send_count, failed_attempts)
-        VALUES ($1, $2, $3, $4, $5, now(), $6, 0)
-        ON CONFLICT (email) DO UPDATE SET
-            full_name = EXCLUDED.full_name,
-            password_hash = EXCLUDED.password_hash,
-            token_hash = EXCLUDED.token_hash,
-            expires_at = EXCLUDED.expires_at,
-            last_sent_at = now(),
-            send_count = EXCLUDED.send_count,
-            failed_attempts = 0
-        "#,
-        email,
-        full_name,
-        password_hash,
-        token_hash,
-        expires_at,
-        next_send_count
-    )
-    .execute(&mut *tx)
-    .await?;
+        sqlx::query!(
+            r#"
+            INSERT INTO pending_registrations
+                (email, full_name, password_hash, token_hash, expires_at, last_sent_at, send_count, failed_attempts)
+            VALUES ($1, $2, $3, $4, $5, now(), 1, 0)
+            ON CONFLICT (email) DO UPDATE SET
+                pending_full_name = EXCLUDED.full_name,
+                pending_password_hash = EXCLUDED.password_hash,
+                pending_token_hash = EXCLUDED.token_hash,
+                pending_expires_at = EXCLUDED.expires_at,
+                pending_failed_attempts = 0,
+                last_sent_at = now(),
+                send_count = pending_registrations.send_count + 1
+            "#,
+            email,
+            full_name,
+            password_hash,
+            token_hash,
+            expires_at
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
 
     tx.commit().await?;
 
@@ -807,49 +901,21 @@ pub async fn login(
     .fetch_optional(&state.pool)
     .await?;
 
-    let user = match user {
+    let mut user = match user {
         Some(u) => u,
         None => {
-            // Check pending_registrations before falling back cleanly with dummy Argon2 timing parity
-            let pending = sqlx::query!(
-                "SELECT password_hash FROM pending_registrations WHERE email = $1 AND expires_at > now()",
-                email
-            )
-            .fetch_optional(&state.pool)
-            .await?;
-
-            if let Some(p) = pending {
-                if password::verify_password_async(payload.password.clone(), p.password_hash)
-                    .await?
-                {
-                    return Err(ApiError::EmailNotVerified(
-                        "Please verify your email before signing in.".into(),
-                    ));
-                }
-            } else {
-                password::verify_dummy_password_async(payload.password.clone()).await;
-            }
+            // Return generic 401 with dummy Argon2 timing parity for both unknown emails
+            // and pending (unverified) registrations so login never acts as an account oracle.
+            password::verify_dummy_password_async(payload.password.clone()).await;
             return Err(ApiError::Unauthorized("Invalid email or password".into()));
         }
     };
 
-    // If user has no password_hash, check if it's a Google account
+    // If user has no password_hash (including Google-only accounts), preserve generic 401
+    // and async dummy Argon2 timing parity.
     let pwd_hash = match &user.password_hash {
         Some(h) => h,
         None => {
-            let google_identity = sqlx::query!(
-                "SELECT id FROM auth_identities WHERE user_id = $1 AND provider = 'google'",
-                user.id
-            )
-            .fetch_optional(&state.pool)
-            .await?;
-
-            if google_identity.is_some() {
-                return Err(ApiError::BadRequest(
-                    "This email is registered with Google. Please sign in with Google.".into(),
-                ));
-            }
-
             password::verify_dummy_password_async(payload.password.clone()).await;
             return Err(ApiError::Unauthorized("Invalid email or password".into()));
         }
@@ -864,12 +930,23 @@ pub async fn login(
 
     // 4. Reject verified-required password login if email is not verified
     if user.email_verified_at.is_none() {
-        return Err(ApiError::EmailNotVerified(
-            "Please verify your email before signing in.".into(),
-        ));
+        return Err(ApiError::Unauthorized("Invalid email or password".into()));
     }
 
-    // 5. Issue 15-minute access token and rotating refresh token
+    // 5. Reconcile persisted admin role against ADMIN_EMAILS on login.
+    let mut tx = state.pool.begin().await?;
+    user.role = reconcile_user_admin_role(
+        &mut tx,
+        user.id,
+        user.email.as_deref(),
+        user.email_verified_at.is_some(),
+        user.role,
+        &state.config.admin_emails,
+    )
+    .await?;
+    tx.commit().await?;
+
+    // 6. Issue 15-minute access token and rotating refresh token
     issue_session_response(&state, user).await
 }
 
@@ -914,9 +991,11 @@ pub async fn verify_email(
 
     let pending = sqlx::query!(
         r#"
-        SELECT id, email, full_name, password_hash, expires_at, failed_attempts
+        SELECT id, email, full_name, password_hash, token_hash, expires_at, failed_attempts,
+               pending_full_name, pending_password_hash, pending_token_hash, pending_expires_at,
+               pending_failed_attempts
         FROM pending_registrations
-        WHERE token_hash = $1
+        WHERE token_hash = $1 OR pending_token_hash = $1
         FOR UPDATE
         "#,
         token_hash
@@ -930,29 +1009,70 @@ pub async fn verify_email(
         ));
     };
 
-    if pending.failed_attempts >= 5 || pending.expires_at < Utc::now() {
+    let is_alt_slot = pending.pending_token_hash.as_deref() == Some(token_hash.as_str());
+    let (slot_password_hash, slot_full_name, slot_expires_at, slot_failed_attempts) = if is_alt_slot
+    {
+        let (Some(pw), Some(exp)) = (
+            pending.pending_password_hash.clone(),
+            pending.pending_expires_at,
+        ) else {
+            return Err(ApiError::BadRequest(
+                "Invalid or expired verification token".into(),
+            ));
+        };
+        (
+            pw,
+            pending.pending_full_name.clone(),
+            exp,
+            pending.pending_failed_attempts,
+        )
+    } else {
+        (
+            pending.password_hash.clone(),
+            pending.full_name.clone(),
+            pending.expires_at,
+            pending.failed_attempts,
+        )
+    };
+
+    if slot_failed_attempts >= 5 || slot_expires_at < Utc::now() {
         return Err(ApiError::BadRequest(
             "Invalid or expired verification token".into(),
         ));
     }
 
     let password_matches =
-        password::verify_password_async(payload.password.clone(), pending.password_hash.clone())
+        password::verify_password_async(payload.password.clone(), slot_password_hash.clone())
             .await?;
     if !password_matches {
-        let next_attempts = pending.failed_attempts + 1;
-        sqlx::query!(
-            r#"
-            UPDATE pending_registrations
-            SET failed_attempts = $2,
-                token_hash = CASE WHEN $2 >= 5 THEN NULL ELSE token_hash END
-            WHERE id = $1
-            "#,
-            pending.id,
-            next_attempts
-        )
-        .execute(&mut *tx)
-        .await?;
+        let next_attempts = slot_failed_attempts + 1;
+        if is_alt_slot {
+            sqlx::query!(
+                r#"
+                UPDATE pending_registrations
+                SET pending_failed_attempts = $2,
+                    pending_token_hash = CASE WHEN $2 >= 5 THEN NULL ELSE pending_token_hash END
+                WHERE id = $1
+                "#,
+                pending.id,
+                next_attempts
+            )
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query!(
+                r#"
+                UPDATE pending_registrations
+                SET failed_attempts = $2,
+                    token_hash = CASE WHEN $2 >= 5 THEN NULL ELSE token_hash END
+                WHERE id = $1
+                "#,
+                pending.id,
+                next_attempts
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
 
         if next_attempts >= 5 {
@@ -1003,8 +1123,8 @@ pub async fn verify_email(
                   created_at, updated_at
         "#,
         email_lower,
-        pending.password_hash,
-        pending.full_name,
+        slot_password_hash,
+        slot_full_name,
         initial_role as UserRole
     )
     .fetch_optional(&mut *tx)
@@ -1263,13 +1383,16 @@ pub async fn forgot_password(
 
         let _ = tx.commit().await;
 
-        if let Err(err) = state
-            .mailer
-            .send_password_reset_email(&email, &raw_token)
-            .await
-        {
-            tracing::error!("Failed to dispatch password reset email: {}", err);
-        }
+        let mailer = state.mailer.clone();
+        let email_for_mail = email.clone();
+        tokio::spawn(async move {
+            if let Err(_err) = mailer
+                .send_password_reset_email(&email_for_mail, &raw_token)
+                .await
+            {
+                tracing::error!("Failed to dispatch password reset email");
+            }
+        });
     }
 
     Ok(generic_response)
@@ -1422,11 +1545,26 @@ pub async fn refresh_token(
         return Err(ApiError::Unauthorized("Invalid refresh token".into()));
     };
 
-    sqlx::query!(
-        "SELECT id FROM users WHERE id = $1 FOR UPDATE",
+    let user_row = sqlx::query!(
+        r#"
+        SELECT id, email, email_verified_at, role as "role: UserRole"
+        FROM users
+        WHERE id = $1
+        FOR UPDATE
+        "#,
         token_user_id
     )
     .fetch_one(&mut *tx)
+    .await?;
+
+    reconcile_user_admin_role(
+        &mut tx,
+        user_row.id,
+        user_row.email.as_deref(),
+        user_row.email_verified_at.is_some(),
+        user_row.role,
+        &state.config.admin_emails,
+    )
     .await?;
 
     let record = sqlx::query!(
