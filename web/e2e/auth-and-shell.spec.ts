@@ -408,11 +408,11 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await fillField(page.getByLabel("Password"), password);
     await page.getByRole("button", { name: "Sign in" }).click();
 
-    await expect(page.getByTestId("verify-email-notice")).toBeVisible();
+    await expect(page.getByTestId("login-error")).toContainText("Invalid email or password");
     await expect(
-      page.getByTestId("verify-email-notice").getByText("Verify your email", { exact: true })
+      page.getByText("Signed up with Google? Use the Google button above.")
     ).toBeVisible();
-    await expect(page.getByRole("button", { name: "Resend verification" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Resend verification email" })).toBeVisible();
 
     // 4. Open verification URL -> token stripped -> enter password -> lands directly in /today
     await confirmEmailVerification(page, verMail.url, password);

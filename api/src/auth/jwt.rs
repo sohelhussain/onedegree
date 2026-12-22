@@ -34,9 +34,18 @@ pub fn create_access_token(
     .map_err(|e| ApiError::Internal(format!("Failed to create access token: {}", e)))
 }
 
+pub const MAX_TOKEN_BYTES: usize = 8192;
+
 pub fn verify_access_token(token: &str, secret: &[u8]) -> Result<Uuid, ApiError> {
-    let mut validation = Validation::default();
+    if token.len() > MAX_TOKEN_BYTES {
+        return Err(ApiError::Unauthorized(
+            "Invalid or expired access token".into(),
+        ));
+    }
+
+    let mut validation = Validation::new(jsonwebtoken::Algorithm::HS256);
     validation.validate_exp = true;
+    validation.set_required_spec_claims(&["exp", "sub"]);
 
     let token_data = decode::<Claims>(token, &DecodingKey::from_secret(secret), &validation)
         .map_err(|e| ApiError::Unauthorized(format!("Invalid or expired access token: {}", e)))?;

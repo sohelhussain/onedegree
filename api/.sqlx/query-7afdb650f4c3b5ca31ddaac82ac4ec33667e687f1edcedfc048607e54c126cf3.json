@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO pending_registrations\n                (email, full_name, password_hash, token_hash, expires_at, last_sent_at, send_count, failed_attempts)\n            VALUES ($1, $2, $3, $4, $5, now(), 1, 0)\n            ON CONFLICT (email) DO UPDATE SET\n                pending_full_name = EXCLUDED.full_name,\n                pending_password_hash = EXCLUDED.password_hash,\n                pending_token_hash = EXCLUDED.token_hash,\n                pending_expires_at = EXCLUDED.expires_at,\n                pending_failed_attempts = 0,\n                last_sent_at = now(),\n                send_count = pending_registrations.send_count + 1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Varchar",
+        "Varchar",
+        "Varchar",
+        "Varchar",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7afdb650f4c3b5ca31ddaac82ac4ec33667e687f1edcedfc048607e54c126cf3"
+}
