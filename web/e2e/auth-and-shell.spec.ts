@@ -163,8 +163,13 @@ async function assertNoTokensInWebStorage(page: Page) {
 }
 
 function isAllowedExpectedConsoleError(text: string): boolean {
+  const isSyntheticCiClient = Boolean(
+    process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.startsWith("ci-fake-")
+  );
   return (
     text.includes("[GSI_LOGGER]: The given origin is not allowed for the given client ID") ||
+    (isSyntheticCiClient &&
+      text.includes("[GSI_LOGGER]: The given client ID is not found.")) ||
     (text.includes("accounts.google.com/gsi/button") && text.includes("403")) ||
     text.includes("Failed to load resource: the server responded with a status of 403") ||
     text.includes("Failed to load resource: the server responded with a status of 401 (Unauthorized)")
@@ -403,11 +408,11 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     await fillField(page.getByLabel("Password"), password);
     await page.getByRole("button", { name: "Sign in" }).click();
 
-    await expect(page.getByTestId("verify-email-notice")).toBeVisible();
+    await expect(page.getByTestId("login-error")).toContainText("Invalid email or password");
     await expect(
-      page.getByTestId("verify-email-notice").getByText("Verify your email", { exact: true })
+      page.getByText("Signed up with Google? Use the Google button above.")
     ).toBeVisible();
-    await expect(page.getByRole("button", { name: "Resend verification" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Resend verification email" })).toBeVisible();
 
     // 4. Open verification URL -> token stripped -> enter password -> lands directly in /today
     await confirmEmailVerification(page, verMail.url, password);
@@ -1168,7 +1173,7 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
   test("rapid failed logins hit rate limit and UI shows friendly message", async ({
     browser,
   }) => {
-    test.setTimeout(95_000);
+    test.setTimeout(160_000);
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
     });
@@ -1195,12 +1200,22 @@ test.describe("1degree Auth & Mobile-First Shell", () => {
     expect(sawRateLimitMessage).toBe(true);
     await page.screenshot({ path: "/tmp/pw-ratelimit.png", fullPage: true });
 
-    // Wait out the 60s IP login window so subsequent suites recover cleanly
+    // Wait out the 60s IP login window: the locked email stays blocked by the 15m per-email
+    // limit, while a different email recovers cleanly.
     await page.waitForTimeout(61_000);
     await fillField(page.getByLabel("Email"), rateEmail);
     await fillField(page.getByLabel("Password"), "WrongPassword1!");
     await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByTestId("login-error")).toContainText("Too many requests");
+
+    const recoveryEmail = makeSyntheticEmail("ratelimit-recovery");
+    await fillField(page.getByLabel("Email"), recoveryEmail);
+    await fillField(page.getByLabel("Password"), "WrongPassword1!");
+    await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByTestId("login-error")).toContainText("Invalid email or password");
+
+    // Let the 60s IP login window clear so subsequent specs start with a fresh 0/10 bucket.
+    await page.waitForTimeout(61_000);
 
     await context.close();
   });

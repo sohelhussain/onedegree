@@ -99,7 +99,7 @@ dev-lan:
 		exit 0; \
 	}; \
 	trap cleanup INT TERM; \
-	(cd api && CORS_ORIGIN="http://$$lan_ip:3000" WEB_BASE_URL="http://$$lan_ip:3000" exec cargo run) & \
+	(cd api && HOST=0.0.0.0 CORS_ORIGIN="http://$$lan_ip:3000" WEB_BASE_URL="http://$$lan_ip:3000" exec cargo run) & \
 	api_pid=$$!; \
 	(cd web && NEXT_PUBLIC_API_URL="http://$$lan_ip:8080" DEV_LAN_HOST="$$lan_ip" exec pnpm exec next dev -H 0.0.0.0) & \
 	web_pid=$$!; \
@@ -244,11 +244,13 @@ ci:
 	export JWT_SECRET="$$jwt_secret"; \
 	export NEXT_PUBLIC_API_URL="http://localhost:8080/v1"; \
 	export NEXT_PUBLIC_GOOGLE_CLIENT_ID="ci-fake-google-client-id.apps.googleusercontent.com"; \
+	export NEXT_PUBLIC_ENABLE_EMAIL_AUTH="true"; \
 	docker compose up -d --wait postgres; \
 	echo "=== [1/4] API checks ==="; \
 	(cd api && MAILER=console cargo fmt --check && \
 		MAILER=console SQLX_OFFLINE=true cargo clippy --all-targets -- -D warnings && \
-		MAILER=console SQLX_OFFLINE=true cargo sqlx prepare --check -- --tests && \
+		cargo sqlx migrate run && \
+		cargo sqlx prepare --check -- --tests && \
 		MAILER=console cargo test -- --test-threads=1); \
 	echo "=== [2/4] Web checks ==="; \
 	(cd web && pnpm install --frozen-lockfile --ignore-scripts && \

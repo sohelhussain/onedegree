@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO users (email, password_hash, full_name, timezone, role, email_verified_at) VALUES ($1, $2, 'FP User', 'UTC', 'user', now()) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Varchar",
+        "Varchar"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ec00fde05cc571ff5fad49234b9469bf580724ce9f0dd38e83dc8c0a14d7e07d"
+}

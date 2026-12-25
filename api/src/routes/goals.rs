@@ -182,6 +182,13 @@ pub async fn create_goal(
     let color_hex = validate_color_hex(payload.color_hex)?;
     let target_days = validate_target_days(payload.target_milestone_days)?;
 
+    const MAX_ACTIONS_PER_GOAL_REQUEST: usize = 100;
+    if payload.actions.len() > MAX_ACTIONS_PER_GOAL_REQUEST {
+        return Err(ApiError::BadRequest(format!(
+            "A goal request may include at most {MAX_ACTIONS_PER_GOAL_REQUEST} actions"
+        )));
+    }
+
     let mut validated_actions = Vec::with_capacity(payload.actions.len());
     for item in payload.actions {
         let action_title = validate_title(&item.title, "Action")?;

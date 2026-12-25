@@ -7,6 +7,7 @@ use crate::errors::ApiError;
 
 const PRUNE_THRESHOLD: usize = 2048;
 const MAX_TRACKED_KEYS: usize = 16384;
+const EVICT_BATCH_DIVISOR: usize = 10; // evict oldest ~10% in one pass
 
 #[derive(Clone, Default)]
 pub struct RateLimiter {
@@ -27,29 +28,46 @@ impl RateLimiter {
         let mut map = self.attempts.lock().await;
         let now = Instant::now();
 
-        if !map.contains_key(key) && map.len() >= PRUNE_THRESHOLD {
+        if !map.contains_key(key) && map.len() >= MAX_TRACKED_KEYS {
             map.retain(|_, entries| {
                 entries.retain(|&expires_at| expires_at > now);
                 !entries.is_empty()
             });
 
             if map.len() >= MAX_TRACKED_KEYS {
-                let overflow = map.len() - MAX_TRACKED_KEYS + 1;
-                let mut candidates: Vec<(String, usize, Instant)> = map
-                    .iter()
-                    .map(|(k, entries)| {
+                // Evict oldest/coldest ~10% in O(N) without sorting or cloning all keys.
+                let batch = (MAX_TRACKED_KEYS / EVICT_BATCH_DIVISOR).max(1);
+                let target_drop = (map.len() - MAX_TRACKED_KEYS + 1).max(batch);
+                let mut scores: Vec<(usize, Instant)> = map
+                    .values()
+                    .map(|entries| {
                         let max_exp = entries.iter().copied().max().unwrap_or(now);
-                        (k.clone(), entries.len(), max_exp)
+                        (entries.len(), max_exp)
                     })
                     .collect();
-                // Evict low-hit/coldest keys (earliest expiry first within same count) so
-                // saturated/active attackers inside their window cannot wipe their own bucket
-                // by flooding distinct 1-hit keys.
-                candidates.sort_by_key(|(_, count, exp)| (*count, *exp));
-                for (evict_key, _, _) in candidates.into_iter().take(overflow) {
-                    map.remove(&evict_key);
-                }
+                let nth = target_drop.saturating_sub(1).min(scores.len() - 1);
+                scores.select_nth_unstable(nth);
+                let cutoff = scores[nth];
+
+                let mut dropped = 0usize;
+                map.retain(|_, entries| {
+                    if dropped >= target_drop {
+                        return true;
+                    }
+                    let max_exp = entries.iter().copied().max().unwrap_or(now);
+                    if (entries.len(), max_exp) <= cutoff {
+                        dropped += 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
+        } else if !map.contains_key(key) && map.len() == PRUNE_THRESHOLD {
+            map.retain(|_, entries| {
+                entries.retain(|&expires_at| expires_at > now);
+                !entries.is_empty()
+            });
         }
 
         let entries = map.entry(key.to_string()).or_default();
@@ -116,12 +134,15 @@ mod tests {
                 .is_err()
         );
 
+        let t0 = Instant::now();
         for i in 0..20_000 {
             limiter
                 .check(&format!("cold:{i}"), 5, Duration::from_secs(60))
                 .await
                 .unwrap();
         }
+        let elapsed_ms = t0.elapsed().as_millis();
+        eprintln!("RateLimiter 20,000 distinct keys elapsed: {elapsed_ms} ms");
 
         assert!(limiter.len().await <= MAX_TRACKED_KEYS);
         assert!(
@@ -130,6 +151,10 @@ mod tests {
                 .await
                 .is_err(),
             "Eviction must not reset a saturated active key under a 20k distinct-key flood"
+        );
+        assert!(
+            elapsed_ms < 1000,
+            "RateLimiter 20k distinct keys took too long: {elapsed_ms} ms"
         );
     }
 }

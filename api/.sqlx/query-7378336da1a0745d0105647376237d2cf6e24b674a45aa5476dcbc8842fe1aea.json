@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE pending_registrations SET last_sent_at = now() - interval '2 minutes' WHERE email = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7378336da1a0745d0105647376237d2cf6e24b674a45aa5476dcbc8842fe1aea"
+}

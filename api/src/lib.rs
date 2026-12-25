@@ -2,6 +2,7 @@ pub mod auth;
 pub mod config;
 pub mod errors;
 pub mod mailer;
+pub mod migrations;
 pub mod models;
 pub mod rate_limiter;
 pub mod routes;
@@ -63,6 +64,7 @@ impl Modify for SecurityAddon {
 #[openapi(
     paths(
         health_check,
+        ready_check,
         routes::auth::google_auth,
         routes::auth::register,
         routes::auth::login,
@@ -191,6 +193,45 @@ pub async fn health_check() -> Json<Value> {
     }))
 }
 
+/// Readiness probe that verifies database reachability.
+/// Use `/health` (never `/ready`) for uptime monitors and Fly service checks so idle Neon computes can scale to zero.
+#[utoipa::path(
+    get,
+    path = "/ready",
+    responses(
+        (status = 200, description = "Service and database are ready", body = Value),
+        (status = 503, description = "Database is unreachable", body = Value)
+    )
+)]
+pub async fn ready_check(
+    Extension(app_state): Extension<Arc<AppState>>,
+) -> (axum::http::StatusCode, Json<Value>) {
+    let ping = tokio::time::timeout(
+        Duration::from_secs(3),
+        sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&app_state.pool),
+    )
+    .await;
+
+    match ping {
+        Ok(Ok(1)) => (
+            axum::http::StatusCode::OK,
+            Json(json!({
+                "status": "ready",
+                "service": "1degree-api",
+                "database": "ok"
+            })),
+        ),
+        _ => (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "status": "unavailable",
+                "service": "1degree-api",
+                "database": "error"
+            })),
+        ),
+    }
+}
+
 async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response {
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
@@ -243,6 +284,7 @@ pub fn create_router(app_state: Arc<AppState>) -> Router {
 
     let router = Router::new()
         .route("/health", get(health_check))
+        .route("/ready", get(ready_check))
         // Authentication
         .route("/v1/auth/google", post(routes::auth::google_auth))
         .route("/v1/auth/register", post(routes::auth::register))
